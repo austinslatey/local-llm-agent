@@ -8,6 +8,7 @@ import pytest
 
 from local_agent.agent import Agent, looks_like_raw_json, sanitize_history
 from local_agent.llm import LLMResponse, ToolCall
+from local_agent.mock_llm import MockLLM
 
 
 class ScriptedModel:
@@ -135,3 +136,60 @@ async def test_blank_summary_falls_back_to_readable_tool_results() -> None:
     assert result.output.strip()
     assert "Renew vendor contract" in result.output
     assert "{" not in result.output
+
+
+class WorkspaceRuntime:
+    def openai_tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {"name": "list_tasks", "description": "list", "parameters": {}},
+            },
+            {
+                "type": "function",
+                "function": {"name": "triage_inbox", "description": "triage", "parameters": {}},
+            },
+        ]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        if name == "list_tasks":
+            return (
+                '{"ok": true, "tasks": ['
+                '{"id": "t1", "title": "Renew vendor contract", "status": "open", "priority": "high"}'
+                "]}"
+            )
+        if name == "triage_inbox":
+            return (
+                '{"ok": true, "items": ['
+                '{"title": "Vendor renewal", "preview": "Need a decision before Friday"}'
+                "]}"
+            )
+        return '{"ok": false, "message": "unknown tool"}'
+
+
+@pytest.mark.asyncio
+async def test_mock_email_follow_up_explains_missing_mailbox() -> None:
+    agent = Agent(MockLLM(), WorkspaceRuntime(), system_prompt="test")
+    first = await agent.run("List the high-priority open tasks.")
+    follow = await agent.run(
+        "Connect to my email and read anything important for me to do",
+        history=[
+            {"role": "user", "content": "List the high-priority open tasks."},
+            {"role": "assistant", "content": first.output},
+        ],
+    )
+    assert follow.status == "completed"
+    assert "nothing further to add" not in follow.output.lower()
+    assert "cannot connect to your email" in follow.output.lower()
+    assert "Renew vendor contract" in follow.output
+    assert {event["name"] for event in follow.tool_events} == {"list_tasks", "triage_inbox"}
+
+
+@pytest.mark.asyncio
+async def test_mock_unknown_request_explains_available_tools() -> None:
+    result = await Agent(MockLLM(), WorkspaceRuntime(), system_prompt="test").run(
+        "Translate this paragraph into Latin."
+    )
+    assert result.status == "completed"
+    assert "nothing further to add" not in result.output.lower()
+    assert "workspace" in result.output.lower()

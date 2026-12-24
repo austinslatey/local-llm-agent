@@ -99,6 +99,20 @@ def test_run_mock_mode_returns_tool_trace(client: TestClient) -> None:
     ids = [row["id"] for row in traces.json()["traces"]]
     assert payload["trace_id"] in ids
 
+    follow = client.post(
+        "/api/run",
+        json={
+            "prompt": "Connect to my email and read anything important for me to do",
+            "mock": True,
+            "history": payload["history"],
+        },
+    )
+    assert follow.status_code == 200
+    follow_payload = follow.json()
+    assert follow_payload["status"] == "completed"
+    assert "nothing further to add" not in follow_payload["output"].lower()
+    assert "cannot connect to your email" in follow_payload["output"].lower()
+
     detail = client.get(f"/api/traces/{payload['trace_id']}")
     assert detail.status_code == 200
     types = {event["type"] for event in detail.json()["events"]}
