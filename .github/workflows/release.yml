@@ -1,0 +1,82 @@
+name: Release Windows exe
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (for example v0.1.0)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[desktop,packaging]"
+          pip install pytest pytest-asyncio
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Build LocalLLMAgent.exe
+        run: pyinstaller --noconfirm --clean packaging/local-agent.spec
+
+      - name: Write SHA-256 checksum
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          exe = Path("dist/LocalLLMAgent.exe")
+          digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+          Path("dist/LocalLLMAgent-SHA256.txt").write_text(
+              f"{digest}  LocalLLMAgent.exe\n",
+              encoding="utf-8",
+          )
+          print(digest)
+          PY
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "No release tag provided; skipping GitHub Release publish."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          files: |
+            dist/LocalLLMAgent.exe
+            dist/LocalLLMAgent-SHA256.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true
