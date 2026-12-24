@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Local LLM Agent</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M8 20.5 16 8l8 12.5h-4.2L16 14l-3.8 6.5H8Z' fill='white'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>Local LLM Agent</h1>
+          <p class="brand-sub">MCP tools · local models · evals</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <span id="connection-badge" class="badge badge-muted">Checking…</span>
+        <label class="field">
+          <span>Provider</span>
+          <select id="provider-select">
+            <option value="ollama">Ollama</option>
+            <option value="lmstudio">LM Studio</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Model</span>
+          <select id="model-select"></select>
+        </label>
+        <div class="workspace-chip" title="Sandboxed workspace">
+          <span>Workspace</span>
+          <code id="workspace-path">—</code>
+        </div>
+        <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
+        <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
+          Theme
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Primary views">
+      <button class="tab is-active" data-tab="studio" type="button">Agent Studio</button>
+      <button class="tab" data-tab="workspace" type="button">Workspace &amp; Tasks</button>
+      <button class="tab" data-tab="traces" type="button">Traces</button>
+      <button class="tab" data-tab="evals" type="button">Evals Dashboard</button>
+    </nav>
+
+    <main>
+      <section id="view-studio" class="view is-active">
+        <aside class="panel studio-controls">
+          <h2>Run the agent</h2>
+          <p class="lede">
+            Send a task, watch MCP tool calls land in the inspector, and keep a local trace of every
+            step.
+          </p>
+          <div class="preset-row">
+            <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
+            <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
+            <button class="chip" data-preset="search" type="button">Search Project Docs</button>
+          </div>
+          <label class="stack">
+            <span>Prompt</span>
+            <textarea
+              id="prompt-input"
+              rows="8"
+              placeholder="Triage the inbox, create tasks, and write a daily brief…"
+            ></textarea>
+          </label>
+          <div class="toggle-row">
+            <label class="toggle">
+              <input id="dry-run-toggle" type="checkbox" />
+              <span>Dry-run mutating tools</span>
+            </label>
+            <label class="toggle">
+              <input id="mock-toggle" type="checkbox" checked />
+              <span>Mock mode</span>
+            </label>
+          </div>
+          <div class="action-row">
+            <button id="run-button" class="btn btn-primary" type="button">Run Agent</button>
+            <button id="clear-chat" class="btn btn-ghost" type="button">Clear</button>
+          </div>
+          <dl class="meta-list" id="run-meta">
+            <div><dt>Status</dt><dd id="meta-status">Idle</dd></div>
+            <div><dt>Latency</dt><dd id="meta-latency">—</dd></div>
+            <div><dt>Tokens</dt><dd id="meta-tokens">—</dd></div>
+            <div><dt>Trace</dt><dd id="meta-trace">—</dd></div>
+          </dl>
+          <div class="tools-discovered">
+            <h3>Discovered MCP tools</h3>
+            <ul id="tool-list" class="pill-list"></ul>
+          </div>
+        </aside>
+        <section class="panel studio-feed">
+          <div class="panel-head">
+            <h2>Conversation &amp; Tool Call Inspector</h2>
+            <span id="run-indicator" class="badge badge-muted">Ready</span>
+          </div>
+          <div id="conversation" class="conversation">
+            <div class="empty-state">
+              Run a preset or write a prompt. Tool calls expand to show JSON arguments, results, and
+              step latency.
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-workspace" class="view">
+        <section class="panel file-pane">
+          <div class="panel-head">
+            <h2>Workspace files</h2>
+            <button id="refresh-workspace" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <div class="split">
+            <ul id="file-tree" class="file-tree"></ul>
+            <article class="preview">
+              <header>
+                <code id="preview-path">Select a file</code>
+              </header>
+              <div id="preview-body" class="preview-body empty-state">
+                Inbox notes, project docs, and generated briefs appear here.
+              </div>
+            </article>
+          </div>
+        </section>
+        <section class="panel tasks-pane">
+          <div class="panel-head">
+            <h2>Tasks</h2>
+            <span id="task-count" class="badge badge-muted">0</span>
+          </div>
+          <form id="task-form" class="task-form">
+            <input id="task-title" type="text" placeholder="Add a task…" required />
+            <select id="task-priority">
+              <option value="high">High</option>
+              <option value="medium" selected>Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <input id="task-tags" type="text" placeholder="tags, comma separated" />
+            <button class="btn btn-primary" type="submit">Add</button>
+          </form>
+          <ul id="task-list" class="task-list"></ul>
+        </section>
+      </section>
+
+      <section id="view-traces" class="view">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Recent traces</h2>
+            <button id="refresh-traces" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="trace-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Model</th>
+                  <th>Status</th>
+                  <th>Steps</th>
+                  <th>Latency</th>
+                  <th>Task</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel" id="trace-detail-panel" hidden>
+          <div class="panel-head">
+            <h2>Trace timeline</h2>
+            <code id="trace-detail-id"></code>
+          </div>
+          <ol id="trace-timeline" class="timeline"></ol>
+        </section>
+      </section>
+
+      <section id="view-evals" class="view">
+        <section class="panel eval-controls">
+          <div class="panel-head">
+            <h2>Eval harness</h2>
+            <span class="lede-inline">50 cases covering tools, triage, edge cases, and safety.</span>
+          </div>
+          <div class="eval-form">
+            <label class="field">
+              <span>Tag filter</span>
+              <select id="eval-tag">
+                <option value="">All tags</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Limit</span>
+              <input id="eval-limit" type="number" min="1" max="50" placeholder="All" />
+            </label>
+            <button id="eval-mock" class="btn btn-primary" type="button">Run Evals (Mock)</button>
+            <button id="eval-live" class="btn btn-secondary" type="button">Run Evals (Live)</button>
+          </div>
+          <div class="stat-grid" id="eval-stats">
+            <article class="stat-card"><span>Pass rate</span><strong id="stat-pass-rate">—</strong></article>
+            <article class="stat-card"><span>Passed</span><strong id="stat-passed">—</strong></article>
+            <article class="stat-card"><span>Failed</span><strong id="stat-failed">—</strong></article>
+            <article class="stat-card"><span>Cases</span><strong id="stat-total">—</strong></article>
+          </div>
+          <div id="tag-bars" class="tag-bars"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Cases</h2>
+            <input id="eval-filter" type="search" placeholder="Filter cases…" />
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="eval-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Category</th>
+                  <th>Result</th>
+                  <th>Tools</th>
+                  <th>Task</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Failure report</h2>
+            <code id="eval-run-id"></code>
+          </div>
+          <pre id="eval-report" class="report">Run mock evals to generate a Markdown failure report.</pre>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Past eval runs</h2>
+            <button id="refresh-evals" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="eval-history">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Model</th>
+                  <th>Pass rate</th>
+                  <th>Passed</th>
+                  <th>Failed</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
