@@ -23,7 +23,6 @@ GITHUB_API_LATEST = "https://api.github.com/repos/{repo}/releases/latest"
 CHECK_TIMEOUT_SECONDS = 8.0
 DOWNLOAD_TIMEOUT_SECONDS = 120.0
 CREATE_NO_WINDOW = 0x08000000
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
@@ -235,7 +234,13 @@ def render_windows_updater_script(
     current_exe: Path,
     pid: int,
 ) -> str:
-    """Return a .cmd script that waits for PID exit, replaces the exe, and relaunches."""
+    """Return a .cmd script that waits for PID exit, replaces the exe, and relaunches.
+
+    The wait must not pipe into ``find``/``findstr`` without a filename. Those
+    tools read stdin when no file is given, and a detached or redirected helper
+    can leave ``find.exe`` blocked forever on a console titled ``find "<pid>"``.
+    ``tasklist`` output is written to a temp file and searched by filename.
+    """
     staged = str(staged_exe)
     current = str(current_exe)
     return "\r\n".join(
@@ -245,15 +250,18 @@ def render_windows_updater_script(
             f'set "PID={int(pid)}"',
             f'set "CURRENT={current}"',
             f'set "STAGED={staged}"',
+            'set "PIDFILE=%TEMP%\\local-llm-agent-wait-%PID%.txt"',
             "set /a TRIES=0",
             ":waitloop",
-            'tasklist /FI "PID eq %PID%" | find "%PID%" >nul',
+            'tasklist /FI "PID eq %PID%" /FO CSV /NH > "%PIDFILE%" 2>nul',
+            '"%SystemRoot%\\System32\\findstr.exe" /L /C:"\\"%PID%\\"" "%PIDFILE%" >nul',
             "if errorlevel 1 goto replace",
             "set /a TRIES+=1",
             "if %TRIES% GEQ 30 goto replace",
             "ping -n 2 127.0.0.1 >nul",
             "goto waitloop",
             ":replace",
+            'if exist "%PIDFILE%" del "%PIDFILE%" >nul 2>nul',
             "set /a RTRIES=0",
             ":retry",
             'move /Y "%STAGED%" "%CURRENT%" >nul',
@@ -276,7 +284,7 @@ def write_windows_updater_script(
     pid: int,
     script_path: Path | None = None,
 ) -> Path:
-    """Write the detached updater .cmd next to the current executable."""
+    """Write the updater .cmd next to the current executable."""
     destination = script_path or (current_exe.parent / f"local-llm-agent-update-{int(pid)}.cmd")
     destination.write_text(
         render_windows_updater_script(staged_exe, current_exe, pid),
@@ -290,7 +298,10 @@ def launch_windows_updater(staged_exe: Path, current_exe: Path, pid: int) -> Pat
     """Write and spawn the Windows updater script, then return the script path."""
     script_path = write_windows_updater_script(staged_exe, current_exe, pid)
     if sys.platform == "win32":
-        creationflags = CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        # CREATE_NO_WINDOW is ignored when combined with DETACHED_PROCESS.
+        # A detached cmd has no console, so find.exe/tasklist allocate a visible
+        # window and find.exe can block on that console's stdin.
+        creationflags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         subprocess.Popen(  # noqa: S603 - launches our own generated updater script
             ["cmd.exe", "/c", str(script_path)],
             cwd=str(current_exe.parent),
