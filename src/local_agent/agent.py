@@ -13,6 +13,15 @@ from local_agent.prompts import load_system_prompt
 from local_agent.tool_parse import normalize_tool_calls
 
 MUTATING_TOOLS = frozenset({"write_note", "add_task", "complete_task"})
+SUMMARY_PROMPT = (
+    "The tools have finished. Answer the user in plain, friendly natural language "
+    "based on the tool results. Use Markdown bullets or short paragraphs if they help. "
+    "Do not dump raw JSON. Do not call tools."
+)
+EMPTY_REPLY_FALLBACK = (
+    "I finished that request, but I do not have a written answer yet. "
+    "Ask a follow-up or rephrase the question and I will try again."
+)
 
 ConfirmFn = Callable[[ToolCall], bool]
 ProgressFn = Callable[[str], None]
@@ -56,6 +65,140 @@ def _accumulate_usage(total: dict[str, int], usage: dict[str, int] | None) -> No
         return
     for key, value in usage.items():
         total[key] = total.get(key, 0) + int(value)
+
+
+def sanitize_history(history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """Keep prior user/assistant chat turns and drop tool payloads."""
+    cleaned: list[dict[str, str]] = []
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        content = item.get("content")
+        if role not in {"user", "assistant"}:
+            continue
+        if content is None:
+            continue
+        text = str(content).strip()
+        if not text or text == SUMMARY_PROMPT:
+            continue
+        cleaned.append({"role": role, "content": text})
+    return cleaned
+
+
+def chat_history_from_messages(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Return user-visible chat turns from a full agent transcript."""
+    return sanitize_history(messages)
+
+
+def looks_like_raw_json(text: str) -> bool:
+    """Return True when the whole reply is a JSON object or array."""
+    candidate = (text or "").strip()
+    if candidate.startswith("```"):
+        lines = candidate.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        candidate = "\n".join(lines).strip()
+    if not candidate or candidate[0] not in "{[":
+        return False
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, (dict, list))
+
+
+def needs_natural_language_reply(text: str) -> bool:
+    stripped = (text or "").strip()
+    return (not stripped) or looks_like_raw_json(stripped)
+
+
+def synthesize_tool_summary(tool_events: list[dict[str, Any]]) -> str:
+    """Build a readable fallback when the model never produces a chat reply."""
+    if not tool_events:
+        return EMPTY_REPLY_FALLBACK
+    lines = ["Here's what I found:", ""]
+    for event in tool_events:
+        name = str(event.get("name") or "tool")
+        raw = event.get("result") or ""
+        parsed: Any
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except json.JSONDecodeError:
+            parsed = raw
+        lines.append(f"**{name}**")
+        lines.extend(_summarize_tool_payload(parsed))
+        lines.append("")
+    summary = "\n".join(lines).strip()
+    return summary or EMPTY_REPLY_FALLBACK
+
+
+def _summarize_tool_payload(parsed: Any) -> list[str]:
+    if isinstance(parsed, dict):
+        if parsed.get("ok") is False:
+            message = parsed.get("message") or parsed.get("error") or "The tool returned an error."
+            return [f"- {message}"]
+        if isinstance(parsed.get("tasks"), list):
+            rows = parsed["tasks"]
+            if not rows:
+                return ["- No matching tasks."]
+            items = []
+            for task in rows:
+                if isinstance(task, dict):
+                    items.append(
+                        f"- {task.get('id', '?')}: {task.get('title', 'Untitled')} "
+                        f"({task.get('status', 'open')})"
+                    )
+            return items or ["- Task list returned."]
+        if isinstance(parsed.get("files"), list):
+            files = parsed["files"]
+            if not files:
+                return ["- No files matched."]
+            items = []
+            for row in files[:20]:
+                if isinstance(row, dict):
+                    items.append(f"- {row.get('path') or row.get('name') or row}")
+                else:
+                    items.append(f"- {row}")
+            return items
+        if isinstance(parsed.get("items"), list):
+            items = parsed["items"]
+            if not items:
+                return ["- Nothing to show."]
+            lines = []
+            for row in items[:12]:
+                if isinstance(row, dict):
+                    title = row.get("title") or row.get("path") or row.get("name") or "item"
+                    preview = str(row.get("preview") or row.get("snippet") or "").strip()
+                    lines.append(f"- {title}" + (f" — {preview[:80]}" if preview else ""))
+                else:
+                    lines.append(f"- {row}")
+            return lines
+        if parsed.get("path") and parsed.get("content") is not None:
+            excerpt = str(parsed.get("content") or "").strip()
+            if not excerpt:
+                return [f"- `{parsed['path']}` is empty."]
+            clipped = excerpt if len(excerpt) < 400 else excerpt[:397] + "..."
+            return [f"- Read `{parsed['path']}`:", "", clipped]
+        if parsed.get("task") and isinstance(parsed.get("task"), dict):
+            task = parsed["task"]
+            return [f"- {task.get('id', 'task')}: {task.get('title', 'updated')} ({task.get('status', '')})"]
+        message = parsed.get("message") or parsed.get("summary")
+        if message:
+            return [f"- {message}"]
+        keys = ", ".join(str(key) for key in list(parsed)[:8])
+        return [f"- Returned fields: {keys}."]
+    if isinstance(parsed, list):
+        if not parsed:
+            return ["- Empty list."]
+        return [f"- {item}" for item in parsed[:12]]
+    text = str(parsed).strip()
+    if not text:
+        return ["- Done."]
+    clipped = text if len(text) < 400 else text[:397] + "..."
+    return [clipped]
 
 
 def _assistant_message(content: str, tool_calls: list[ToolCall]) -> dict[str, Any]:
@@ -107,8 +250,7 @@ class Agent:
     ) -> AgentResult:
         started = time.perf_counter()
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
-        if history:
-            messages.extend(history)
+        messages.extend(sanitize_history(history))
         messages.append({"role": "user", "content": task})
 
         tools = self.runtime.openai_tools()
@@ -156,6 +298,10 @@ class Agent:
 
                 if not tool_calls:
                     output = (response.content or "").strip()
+                    if tool_events and needs_natural_language_reply(output):
+                        output = self._natural_language_reply(messages, tool_events, usage_total)
+                    elif not output:
+                        output = EMPTY_REPLY_FALLBACK
                     messages.append({"role": "assistant", "content": output})
                     self.progress("Final answer ready")
                     break
@@ -258,3 +404,34 @@ class Agent:
         preview = result if len(result) < 240 else result[:237] + "..."
         self.progress(f"Result: {preview}")
         return result
+
+    def _natural_language_reply(
+        self,
+        messages: list[dict[str, Any]],
+        tool_events: list[dict[str, Any]],
+        usage_total: dict[str, int],
+    ) -> str:
+        """Ask the model for a chat reply, then fall back to a synthesized summary."""
+        self.progress("Summarizing tool results")
+        messages.append({"role": "user", "content": SUMMARY_PROMPT})
+        try:
+            response = self.model.complete(messages, tools=None)
+            _accumulate_usage(usage_total, response.usage)
+            self.tracer.record(
+                {
+                    "type": "llm",
+                    "step": "summary",
+                    "content": response.content,
+                    "tool_calls": [],
+                    "fallback_parser": False,
+                    "latency_ms": round(response.latency_ms, 2),
+                    "usage": response.usage,
+                    "finish_reason": response.finish_reason,
+                }
+            )
+            text = (response.content or "").strip()
+            if text and not looks_like_raw_json(text):
+                return text
+        except Exception as exc:  # noqa: BLE001 - still return a readable fallback
+            self.tracer.record({"type": "error", "error": f"summary failed: {exc}"})
+        return synthesize_tool_summary(tool_events)

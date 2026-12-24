@@ -106,6 +106,13 @@ class MockLLM:
                 args["status"] = "open"
             return [("list_tasks", args)]
 
+        follow_up = any(
+            phrase in lower
+            for phrase in ("those", "them", "highest priority", "high priority", "which of")
+        )
+        if follow_up and "list_tasks" not in called:
+            return [("list_tasks", {"status": "open"})]
+
         if ("search" in lower or "find notes" in lower) and "search_notes" not in called:
             return [("search_notes", {"query": _search_query(task)})]
 
@@ -330,13 +337,38 @@ class MockLLM:
                 return f"Fetch failed for the requested URL: {payload.get('message') or text}"
             return f"Fetched {payload.get('url', 'https://example.com')}. Title: {title}. Excerpt: {text}"
 
-        if "list" in lower and "task" in lower:
+        if ("list" in lower and "task" in lower) or any(
+            phrase in lower for phrase in ("those", "highest priority", "high priority", "which of")
+        ):
             tasks = _collect_tasks(parsed)
+            if "high" in lower:
+                high = [row for row in tasks if str(row.get("priority") or "").lower() == "high"]
+                if high:
+                    tasks = high
             if not tasks:
                 return "No matching tasks were found."
-            lines = ["# Tasks", ""]
+            if "highest" in lower or "which of" in lower:
+                ranked = sorted(
+                    tasks,
+                    key=lambda row: {"high": 0, "medium": 1, "low": 2}.get(
+                        str(row.get("priority") or "").lower(), 3
+                    ),
+                )
+                top = ranked[0]
+                return (
+                    f"The highest priority open task is **{top.get('id')}: {top.get('title')}** "
+                    f"({top.get('priority', 'unknown')} priority)."
+                )
+            if "high" in lower:
+                lines = ["Here are the high-priority open tasks:", ""]
+            else:
+                lines = ["Here are the matching tasks:", ""]
             for task_row in tasks:
-                lines.append(f"- {task_row.get('id')}: {task_row.get('title')} ({task_row.get('status')})")
+                priority = task_row.get("priority")
+                extra = f", {priority} priority" if priority else ""
+                lines.append(
+                    f"- {task_row.get('id')}: {task_row.get('title')} ({task_row.get('status')}{extra})"
+                )
             return "\n".join(lines)
 
         wants_listing = any(
@@ -438,9 +470,13 @@ class MockLLM:
 
 
 def _original_task(messages: list[dict[str, Any]]) -> str:
-    for message in messages:
-        if message.get("role") == "user":
-            return str(message.get("content") or "")
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        text = str(message.get("content") or "")
+        if text.startswith("The tools have finished."):
+            continue
+        return text
     return ""
 
 
