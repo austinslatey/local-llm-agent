@@ -292,6 +292,7 @@ async function runAgent() {
 function groupFiles(files) {
   const groups = { inbox: [], notes: [], docs: [], other: [] };
   for (const item of files || []) {
+    if (item.type !== "file") continue;
     if (item.path.startsWith("inbox/")) groups.inbox.push(item);
     else if (item.path.startsWith("notes/")) groups.notes.push(item);
     else if (item.path.startsWith("docs/")) groups.docs.push(item);
@@ -312,18 +313,13 @@ function renderFileTree(files) {
     tree.appendChild(heading);
     for (const item of items) {
       const row = document.createElement("li");
-      if (item.type === "dir") {
-        row.className = "dir";
-        row.textContent = item.path;
-      } else {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = item.path;
-        button.dataset.path = item.path;
-        if (state.selectedFile === item.path) button.classList.add("is-active");
-        button.addEventListener("click", () => openFile(item.path));
-        row.appendChild(button);
-      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = item.path;
+      button.dataset.path = item.path;
+      if (state.selectedFile === item.path) button.classList.add("is-active");
+      button.addEventListener("click", () => openFile(item.path));
+      row.appendChild(button);
       tree.appendChild(row);
     }
   }
@@ -404,7 +400,7 @@ async function refreshTraces() {
       <td>${escapeHtml(trace.status || "—")}</td>
       <td>${escapeHtml(String(trace.steps ?? trace.step_count ?? "—"))}</td>
       <td>${trace.latency_ms != null ? Math.round(trace.latency_ms) + " ms" : "—"}</td>
-      <td>${escapeHtml((trace.task || "").slice(0, 80))}</td>
+      <td class="clip">${escapeHtml(trace.task || "")}</td>
     `;
     row.addEventListener("click", () => openTrace(trace.id));
     body.appendChild(row);
@@ -418,11 +414,47 @@ async function openTrace(traceId) {
   const timeline = $("trace-timeline");
   timeline.innerHTML = "";
   for (const event of payload.events || []) {
-    const item = document.createElement("li");
-    const title = event.type || "event";
-    item.innerHTML = `<strong>${escapeHtml(title)}</strong><pre>${escapeHtml(pretty(event))}</pre>`;
-    timeline.appendChild(item);
+    timeline.appendChild(renderTraceEvent(event));
   }
+}
+
+function renderTraceEvent(event) {
+  const item = document.createElement("li");
+  const type = event.type || "event";
+  if (type === "tool") {
+    item.innerHTML = `
+      <strong>Tool · ${escapeHtml(event.name || "unknown")} · step ${escapeHtml(String(event.step || "?"))}</strong>
+      <p class="role">Arguments</p>
+      <pre>${escapeHtml(pretty(event.arguments || {}))}</pre>
+      <p class="role">Result</p>
+      <pre>${escapeHtml(pretty(event.result || ""))}</pre>
+    `;
+    return item;
+  }
+  if (type === "llm") {
+    const calls = (event.tool_calls || []).map((call) => call.name).join(", ") || "final answer";
+    item.innerHTML = `
+      <strong>LLM · step ${escapeHtml(String(event.step || "?"))} · ${escapeHtml(calls)}</strong>
+      <pre>${escapeHtml(event.content || pretty(event.tool_calls || []))}</pre>
+    `;
+    return item;
+  }
+  if (type === "final") {
+    item.innerHTML = `
+      <strong>Final · ${escapeHtml(event.status || "completed")}</strong>
+      <pre>${escapeHtml(event.output || "")}</pre>
+    `;
+    return item;
+  }
+  if (type === "start" || type === "trace_header") {
+    item.innerHTML = `
+      <strong>${escapeHtml(type)}</strong>
+      <pre>${escapeHtml(event.task || event.model || pretty({ model: event.model, workspace: event.workspace }))}</pre>
+    `;
+    return item;
+  }
+  item.innerHTML = `<strong>${escapeHtml(type)}</strong><pre>${escapeHtml(pretty(event))}</pre>`;
+  return item;
 }
 
 function renderEvalSummary(summary, cases, report, runId) {
@@ -474,7 +506,8 @@ async function refreshEvals() {
   const tagSelect = $("eval-tag");
   const current = tagSelect.value;
   tagSelect.innerHTML = `<option value="">All tags</option>`;
-  for (const tag of payload.tags || []) {
+  const tags = [...new Set(payload.tags || [])].sort();
+  for (const tag of tags) {
     const option = document.createElement("option");
     option.value = tag;
     option.textContent = tag;
@@ -507,6 +540,12 @@ async function refreshEvals() {
 async function runEvals(mock) {
   $("eval-mock").disabled = true;
   $("eval-live").disabled = true;
+  $("stat-pass-rate").textContent = "…";
+  $("stat-passed").textContent = "…";
+  $("stat-failed").textContent = "…";
+  $("stat-total").textContent = "…";
+  $("tag-bars").innerHTML = "";
+  $("eval-table").querySelector("tbody").innerHTML = "";
   $("eval-report").textContent = mock ? "Running mock evals…" : "Running live evals…";
   try {
     const limitValue = $("eval-limit").value;

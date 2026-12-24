@@ -40,6 +40,7 @@ html,
 body {
   margin: 0;
   min-height: 100%;
+  overflow-x: hidden;
   background:
     radial-gradient(1200px 500px at 10% -10%, rgba(45, 212, 191, 0.12), transparent 50%),
     radial-gradient(900px 400px at 100% 0%, rgba(125, 211, 252, 0.08), transparent 45%),
@@ -98,6 +99,10 @@ dt {
   font-size: 0.85rem;
 }
 
+.brand-sub {
+  white-space: nowrap;
+}
+
 .brand-mark {
   width: 2.1rem;
   height: 2.1rem;
@@ -116,6 +121,11 @@ dt {
   gap: 0.7rem;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.topbar-controls {
+  justify-content: flex-end;
+  flex: 1;
 }
 
 .field,
@@ -162,6 +172,7 @@ code {
   display: flex;
   gap: 0.4rem;
   padding: 0.85rem 1.4rem 0;
+  overflow-x: auto;
 }
 
 .tab,
@@ -224,6 +235,7 @@ main {
   border-radius: 1.1rem;
   padding: 1rem 1.05rem 1.15rem;
   box-shadow: var(--shadow);
+  min-width: 0;
 }
 
 .panel h2,
@@ -352,12 +364,19 @@ main {
 }
 
 .bubble .role,
-.tool-card summary,
 .answer-card h3 {
   font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
+  margin: 0 0 0.4rem;
+}
+
+.tool-card summary {
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--text);
   margin: 0 0 0.4rem;
 }
 
@@ -477,6 +496,7 @@ main {
 
 .data-table {
   width: 100%;
+  min-width: 720px;
   border-collapse: collapse;
   font-size: 0.88rem;
 }
@@ -495,6 +515,13 @@ main {
 
 .data-table tbody tr:hover {
   background: var(--bg-soft);
+}
+
+.data-table .clip {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .timeline li {
@@ -581,5 +608,32 @@ main {
 
   .topbar {
     position: static;
+  }
+
+  .topbar-controls,
+  .workspace-chip,
+  .tabs,
+  main,
+  .view,
+  .panel {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .topbar-controls {
+    justify-content: flex-start;
+  }
+
+  .workspace-chip {
+    max-width: 100%;
+  }
+
+  .file-tree {
+    border-right: 0;
+    max-height: 14rem;
+  }
+
+  .data-table .clip {
+    max-width: 12rem;
   }
 }
