@@ -1,0 +1,178 @@
+"""OpenAI-compatible client for Ollama, LM Studio, and custom local servers."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import httpx
+from openai import OpenAI
+
+from local_agent.config import Settings
+
+
+@dataclass(slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(slots=True)
+class LLMResponse:
+    content: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: dict[str, int] | None = None
+    latency_ms: float = 0.0
+    raw: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str | None = None
+
+
+class ChatModel(Protocol):
+    model: str
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse: ...
+
+
+def _parse_arguments(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return {"_raw": text}
+        return parsed if isinstance(parsed, dict) else {"_raw": parsed}
+    return {"_raw": raw}
+
+
+class LocalLLM:
+    """Thin wrapper around the OpenAI SDK pointed at a local server."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.model = settings.model
+        self._client = OpenAI(
+            base_url=settings.base_url,
+            api_key=settings.api_key,
+            timeout=settings.timeout_seconds,
+        )
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+        started = time.perf_counter()
+        response = self._client.chat.completions.create(**kwargs)
+        latency_ms = (time.perf_counter() - started) * 1000
+        choice = response.choices[0]
+        message = choice.message
+        tool_calls: list[ToolCall] = []
+        for index, call in enumerate(message.tool_calls or []):
+            function = call.function
+            tool_calls.append(
+                ToolCall(
+                    id=call.id or f"call_{index}",
+                    name=function.name,
+                    arguments=_parse_arguments(function.arguments),
+                )
+            )
+        usage = None
+        if response.usage is not None:
+            usage = {
+                "prompt_tokens": int(response.usage.prompt_tokens or 0),
+                "completion_tokens": int(response.usage.completion_tokens or 0),
+                "total_tokens": int(response.usage.total_tokens or 0),
+            }
+        return LLMResponse(
+            content=message.content or "",
+            tool_calls=tool_calls,
+            usage=usage,
+            latency_ms=latency_ms,
+            finish_reason=choice.finish_reason,
+            raw=response.model_dump(),
+        )
+
+
+def probe_server(settings: Settings) -> dict[str, Any]:
+    """Check connectivity and list models from an OpenAI-compatible server."""
+    headers = {"Authorization": f"Bearer {settings.api_key}"}
+    models_url = f"{settings.base_url.rstrip('/')}/models"
+    native_ollama = settings.base_url.replace("/v1", "") + "/api/tags"
+    result: dict[str, Any] = {
+        "ok": False,
+        "provider": settings.provider,
+        "base_url": settings.base_url,
+        "models": [],
+        "error": None,
+        "hint": None,
+    }
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            response = client.get(models_url, headers=headers)
+            if response.status_code >= 400 and settings.provider == "ollama":
+                response = client.get(native_ollama, headers=headers)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.ConnectError:
+        result["error"] = f"Could not connect to {settings.base_url}"
+        result["hint"] = _connect_hint(settings.provider)
+        return result
+    except Exception as exc:  # noqa: BLE001 - surface any probe failure to the CLI
+        result["error"] = str(exc)
+        result["hint"] = _connect_hint(settings.provider)
+        return result
+
+    models: list[str] = []
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        for item in payload["data"]:
+            if isinstance(item, dict) and item.get("id"):
+                models.append(str(item["id"]))
+    elif isinstance(payload, dict) and isinstance(payload.get("models"), list):
+        for item in payload["models"]:
+            if isinstance(item, dict):
+                name = item.get("name") or item.get("model")
+                if name:
+                    models.append(str(name))
+    result["ok"] = True
+    result["models"] = models
+    if not models:
+        result["hint"] = (
+            "The server is reachable but reported no models. "
+            "Pull or load a model in Ollama (`ollama pull qwen2.5:7b`) or LM Studio."
+        )
+    return result
+
+
+def _connect_hint(provider: str) -> str:
+    if provider == "lmstudio":
+        return (
+            "Start LM Studio, load a model, and enable the local server "
+            "(Developer tab → Start Server) on port 1234."
+        )
+    if provider == "ollama":
+        return (
+            "Start Ollama (`ollama serve`) and pull a model "
+            "(`ollama pull qwen2.5:7b`). Default API: http://localhost:11434."
+        )
+    return "Confirm the OpenAI-compatible server is running and --base-url is correct."
