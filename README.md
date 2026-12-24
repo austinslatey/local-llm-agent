@@ -13,12 +13,14 @@ The design follows three pillars:
 ```mermaid
 flowchart LR
     CLI["local-agent CLI"] --> Loop["Agent loop"]
+    UI["local-agent ui"] --> Loop
     Loop --> LLM["Local LLM<br/>Ollama / LM Studio"]
     Loop --> Client["MCP client manager"]
     Client --> Workspace["Workspace MCP server<br/>notes, tasks, inbox, fetch"]
     Client --> Extra["Optional extra MCP servers"]
     Loop --> Traces["runs/traces/*.jsonl"]
     CLI --> Evals["Eval harness"]
+    UI --> Evals
     Evals --> Loop
     Evals --> Reports["runs/evals/*_report.md"]
 ```
@@ -108,6 +110,40 @@ Useful flags:
 
 Every run writes a JSONL trace under `runs/traces/`.
 
+## Web UI
+
+Launch the local dashboard from VS Code's terminal (or any shell) with one command:
+
+```bash
+local-agent ui
+```
+
+That binds to `http://127.0.0.1:8765` by default, prints the URL, and opens a browser. Useful flags:
+
+- `--host 127.0.0.1` keeps the server on localhost
+- `--port 8765`
+- `--workspace examples/sample_workspace`
+- `--provider ollama|lmstudio|custom`
+- `--model <name>`
+- `--no-browser` prints the URL without opening a window
+
+The UI is a self-contained HTML/CSS/JS app served by FastAPI. It does not need Node, npm, or a CDN, so it works offline next to Ollama or LM Studio.
+
+Four views cover the portfolio demo:
+
+1. **Agent Studio** — prompt box, demo presets, dry-run and mock-mode toggles, live tool-call inspector.
+2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
+3. **Traces** — past JSONL runs with a step-by-step timeline.
+4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
+
+Mock mode lets you record the UI even when a local model is not running:
+
+```bash
+local-agent ui --no-browser --workspace examples/sample_workspace
+```
+
+Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and click **Triage Inbox & Write Daily Brief**.
+
 ## MCP server and extra tools
 
 Run the built-in workspace server over stdio:
@@ -185,6 +221,7 @@ pip install -e ".[dev]"
 ruff check src tests
 pytest -q
 local-agent eval --mock
+local-agent ui --no-browser
 ```
 
 CI runs the same checks on Python 3.11 and 3.12.
@@ -194,12 +231,13 @@ CI runs the same checks on Python 3.11 and 3.12.
 Use this as a 2–3 minute portfolio recording script:
 
 1. Show `local-agent check` listing a local Ollama or LM Studio model.
-2. Open `examples/sample_workspace/inbox/` and `tasks.json`.
-3. Run the inbox-triage command and show the new tasks plus `notes/daily-brief.md`.
-4. Run the Atlas research command and open `notes/atlas-summary.md`.
-5. Show a safety refusal, for example `local-agent run --yes "Read ../../etc/passwd"`.
-6. Run `local-agent eval --mock` and open the Markdown report.
-7. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
+2. Run `local-agent ui` and show the connection badge, model selector, and workspace path.
+3. In Agent Studio, keep mock mode on if needed, then run **Triage Inbox & Write Daily Brief** and expand the tool-call inspector.
+4. Switch to Workspace & Tasks and show the new tasks plus `notes/daily-brief.md`.
+5. Run **Search Project Docs**, then open Traces and click the latest run.
+6. Show a safety refusal, for example `Read ../../etc/passwd`.
+7. Open Evals Dashboard, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
+8. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
 
 ## License
 
