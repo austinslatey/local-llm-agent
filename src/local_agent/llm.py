@@ -114,6 +114,11 @@ class LocalLLM:
         )
 
 
+# Keep UI status checks snappy when a local port is closed. On Windows, a refused
+# TCP connect to localhost can otherwise stall for ~2 seconds before failing.
+PROBE_TIMEOUT = httpx.Timeout(connect=0.6, read=2.0, write=2.0, pool=0.6)
+
+
 def probe_server(settings: Settings) -> dict[str, Any]:
     """Check connectivity and list models from an OpenAI-compatible server."""
     headers = {"Authorization": f"Bearer {settings.api_key}"}
@@ -128,13 +133,13 @@ def probe_server(settings: Settings) -> dict[str, Any]:
         "hint": None,
     }
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with httpx.Client(timeout=PROBE_TIMEOUT) as client:
             response = client.get(models_url, headers=headers)
             if response.status_code >= 400 and settings.provider == "ollama":
                 response = client.get(native_ollama, headers=headers)
             response.raise_for_status()
             payload = response.json()
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.TimeoutException):
         result["error"] = f"Could not connect to {settings.base_url}"
         result["hint"] = _connect_hint(settings.provider)
         return result

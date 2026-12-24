@@ -134,6 +134,19 @@ def create_server() -> MCPServer:
     return mcp
 
 
+async def list_builtin_tools() -> list[dict[str, Any]]:
+    """Return built-in workspace tool metadata without spawning a subprocess."""
+    listing = await mcp.list_tools()
+    return [
+        {
+            "name": tool.name,
+            "server": "workspace",
+            "description": tool.description or f"MCP tool {tool.name} from workspace",
+        }
+        for tool in listing
+    ]
+
+
 def main() -> None:
     ws.ensure_workspace(ws.default_workspace())
     mcp.run(transport="stdio")
