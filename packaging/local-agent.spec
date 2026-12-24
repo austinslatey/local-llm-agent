@@ -31,6 +31,10 @@ hiddenimports = [
     "starlette",
     "mcp",
     "webview",
+    "webview.platforms.winforms",
+    "webview.platforms.edgechromium",
+    "clr",
+    "pythonnet",
     "anyio",
     "httpx",
     "openai",
@@ -45,8 +49,9 @@ hiddenimports = [
 ]
 hiddenimports += collect_submodules("local_agent")
 hiddenimports += collect_submodules("uvicorn")
+hiddenimports += collect_submodules("webview")
 
-for package in ("fastapi", "starlette", "mcp", "webview", "anyio", "httpx", "openai", "pydantic"):
+for package in ("fastapi", "starlette", "mcp", "webview", "anyio", "httpx", "openai", "pydantic", "pythonnet"):
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     except Exception:

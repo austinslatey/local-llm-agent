@@ -31,6 +31,9 @@ jobs:
           pip install pytest pytest-asyncio
 
       - name: Run tests
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
         run: pytest -q
 
       - name: Build LocalLLMAgent.exe

@@ -9,6 +9,7 @@ from pathlib import Path
 from local_agent.desktop import (
     frozen_resource_root,
     open_desktop_window,
+    port_is_available,
     pywebview_available,
     resolve_dataset_path,
     resolve_prompts_dir,
@@ -24,25 +25,26 @@ RELEASES_URL = "https://github.com/austinslatey/local-llm-agent/releases/latest"
 
 
 def test_select_port_uses_preferred_when_free() -> None:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    preferred = int(probe.getsockname()[1])
-    probe.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        preferred = int(probe.getsockname()[1])
+    assert port_is_available("127.0.0.1", preferred) is True
     assert select_port("127.0.0.1", preferred) == preferred
 
 
 def test_select_port_falls_back_when_preferred_is_busy() -> None:
-    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    holder.bind(("127.0.0.1", 0))
-    holder.listen(1)
-    busy = int(holder.getsockname()[1])
-    try:
+    # Bind and listen on a real socket. SO_REUSEADDR matches typical servers and
+    # is the Windows case where a reuse-enabled probe would steal the port.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy = int(holder.getsockname()[1])
+        assert port_is_available("127.0.0.1", busy) is False
         chosen = select_port("127.0.0.1", busy)
         assert chosen != busy
         assert chosen > 0
-    finally:
-        holder.close()
+        assert port_is_available("127.0.0.1", chosen) is True
 
 
 def test_resource_paths_resolve_from_source_tree() -> None:

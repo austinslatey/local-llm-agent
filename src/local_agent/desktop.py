@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -59,8 +60,11 @@ def frozen_resource_root() -> Path:
 
 
 def port_is_available(host: str, port: int) -> bool:
+    """Return True when host:port can be bound exclusively."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR lets a probe bind over a listening socket, so skip it.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             sock.bind((host, port))
         except OSError:
@@ -149,6 +153,15 @@ def open_desktop_window(url: str) -> bool:
     return True
 
 
+def _emit_status(message: str) -> None:
+    """Write a status line when a console is attached (windowed .exe has none)."""
+    LOGGER.info("%s", message)
+    stream = sys.stdout
+    if stream is None:
+        return
+    print(message, file=stream)
+
+
 def launch_desktop(
     settings: Settings | None = None,
     *,
@@ -161,9 +174,8 @@ def launch_desktop(
     if is_frozen():
         LOGGER.info("Running from a frozen bundle at %s", frozen_resource_root())
     _thread, server, chosen, url = start_ui_server(runtime, host=host, port=port)
-    LOGGER.info("Local LLM Agent UI: %s", url)
-    print(f"Local LLM Agent UI: {url}")
-    print(f"Workspace: {runtime.workspace}")
+    _emit_status(f"Local LLM Agent UI: {url}")
+    _emit_status(f"Workspace: {runtime.workspace}")
     opened_native = open_desktop_window(url)
     if not opened_native:
         if open_browser_fallback:
