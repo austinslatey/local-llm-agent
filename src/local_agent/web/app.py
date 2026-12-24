@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from local_agent.agent import Agent, AgentResult
-from local_agent.config import Settings, load_settings
+from local_agent.config import Settings, bundled_static_dir, load_settings
 from local_agent.evals.runner import load_dataset, run_evals
 from local_agent.llm import ChatModel, LocalLLM, probe_server
 from local_agent.mcp_client import MCPClientManager
@@ -40,7 +40,7 @@ from local_agent.tracing import (
 )
 from local_agent.web.schemas import EvalRunRequest, RunRequest, TaskCreateRequest
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = bundled_static_dir()
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 TRACE_LIST_LIMIT = 50
 EVAL_LIST_LIMIT = 50

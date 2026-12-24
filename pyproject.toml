@@ -40,6 +40,8 @@ dev = [
   "pytest-asyncio>=0.23",
   "ruff>=0.6",
 ]
+desktop = ["pywebview>=5.3"]
+packaging = ["pyinstaller>=6.10"]
 
 [project.scripts]
 local-agent = "local_agent.cli:app"

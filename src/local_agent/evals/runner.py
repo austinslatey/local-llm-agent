@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from local_agent.agent import Agent
-from local_agent.config import Settings, repo_root
+from local_agent.config import Settings, bundled_dataset_path, bundled_sample_workspace
 from local_agent.evals.graders import grade_case, llm_judge
 from local_agent.llm import ChatModel, LocalLLM
 from local_agent.mcp_client import MCPClientManager
@@ -19,7 +19,7 @@ from local_agent.tracing import JsonlTracer, read_jsonl, timestamp_slug, utc_now
 
 
 def load_dataset(path: Path | None = None) -> list[dict[str, Any]]:
-    dataset = path or (repo_root() / "evals" / "dataset.jsonl")
+    dataset = path or bundled_dataset_path()
     cases: list[dict[str, Any]] = []
     with dataset.open(encoding="utf-8") as handle:
         for line in handle:
@@ -80,7 +80,7 @@ async def run_evals(
         chat_model = LocalLLM(settings)
 
     results: list[dict[str, Any]] = []
-    sample = repo_root() / "examples" / "sample_workspace"
+    sample = bundled_sample_workspace()
 
     for case in cases:
         workspace = Path(tempfile.mkdtemp(prefix=f"eval-{case['id']}-"))
