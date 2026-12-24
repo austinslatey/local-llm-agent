@@ -39,6 +39,18 @@ jobs:
       - name: Build LocalLLMAgent.exe
         run: pyinstaller --noconfirm --clean packaging/local-agent.spec
 
+      - name: Smoke test LocalLLMAgent.exe
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          dist/LocalLLMAgent.exe --smoke-test
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path LocalLLMAgent-smoke-test.log) {
+              Get-Content LocalLLMAgent-smoke-test.log
+            }
+            exit $LASTEXITCODE
+          }
+
       - name: Write SHA-256 checksum
         shell: bash
         run: |
