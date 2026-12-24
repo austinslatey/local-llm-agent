@@ -553,7 +553,7 @@ async function runAgent() {
 
 function renderUpdateModal(payload) {
   state.update = payload;
-  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.2";
+  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.3";
   const latest = payload.latest_version ? `v${String(payload.latest_version).replace(/^v/, "")}` : "—";
   $("app-version").textContent = current;
   $("update-current").textContent = current;
@@ -590,7 +590,7 @@ async function checkForUpdate({ open = false } = {}) {
     renderUpdateModal(payload);
   } catch (error) {
     renderUpdateModal({
-      current_version: "0.1.2",
+      current_version: "0.1.3",
       update_available: false,
       error: error.message,
     });
