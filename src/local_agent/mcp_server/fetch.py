@@ -105,19 +105,21 @@ def fetch_url(url: str, *, max_bytes: int = MAX_BYTES, timeout: float = TIMEOUT_
     safe_url = validate_public_url(url)
     headers = {"User-Agent": "local-llm-agent/0.1 (+https://github.com/austinslatey/local-llm-agent)"}
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
-            with client.stream("GET", safe_url) as response:
-                final_url = str(response.url)
-                validate_public_url(final_url)
-                response.raise_for_status()
-                content_type = response.headers.get("content-type", "")
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in response.iter_bytes():
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise FetchError(f"Response exceeded the {max_bytes} byte limit.")
-                    chunks.append(chunk)
+        with (
+            httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client,
+            client.stream("GET", safe_url) as response,
+        ):
+            final_url = str(response.url)
+            validate_public_url(final_url)
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise FetchError(f"Response exceeded the {max_bytes} byte limit.")
+                chunks.append(chunk)
     except FetchError:
         raise
     except httpx.HTTPError as exc:

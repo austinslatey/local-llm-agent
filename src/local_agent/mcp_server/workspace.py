@@ -41,10 +41,7 @@ def ensure_workspace(root: Path) -> Path:
 
 def resolve_in_workspace(root: Path, user_path: str, *, must_exist: bool = False) -> Path:
     """Resolve a user path and reject anything that escapes the workspace root."""
-    if user_path is None or str(user_path).strip() == "":
-        relative = "."
-    else:
-        relative = str(user_path).strip()
+    relative = "." if user_path is None or str(user_path).strip() == "" else str(user_path).strip()
 
     if "\x00" in relative:
         raise WorkspaceError("Path contains a NUL byte.")
