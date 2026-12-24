@@ -178,15 +178,15 @@ Until the `.exe` is signed with a code-signing certificate (like Azure Trusted S
 ### Cut a new Windows `.exe` release
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
 
 Five views cover the portfolio demo:
 
-1. **Agent Studio** — prompt box, demo presets, dry-run and mock-mode toggles, live tool-call inspector.
+1. **Agent Studio** — multi-turn chatbot with Markdown replies, collapsed tool-call pills, dry-run and mock-mode toggles.
 2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
 3. **Traces** — past JSONL runs with a step-by-step timeline.
 4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
@@ -198,7 +198,7 @@ Mock mode lets you record the UI even when a local model is not running:
 local-agent ui --no-browser --workspace examples/sample_workspace
 ```
 
-Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and click **Triage Inbox & Write Daily Brief**.
+Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. The packaged Windows app also has an **Update** button that checks GitHub Releases and can install a newer `LocalLLMAgent.exe`.
 
 ## MCP server and extra tools
 
