@@ -2,6 +2,15 @@
 
 A portfolio-grade local agent that talks to **Ollama**, **LM Studio**, or any OpenAI-compatible server, calls **real MCP tools**, and grades itself with a **50-case eval harness**.
 
+## Live Links / Downloads
+
+- Landing Page: [https://austinslatey.github.io/local-llm-agent/](https://austinslatey.github.io/local-llm-agent/)
+- Windows `.exe` Download (Latest Release): [https://github.com/austinslatey/local-llm-agent/releases/latest](https://github.com/austinslatey/local-llm-agent/releases/latest)
+
+![Local LLM Agent UI Dashboard Demo](docs/media/dashboard-demo.gif)
+
+Full walkthrough video: [docs/media/dashboard-demo.mp4](docs/media/dashboard-demo.mp4)
+
 The design follows three pillars:
 
 1. **Effective agent architecture** — an inspectable tool-calling loop, not a black-box framework.
@@ -13,7 +22,7 @@ The design follows three pillars:
 ```mermaid
 flowchart LR
     CLI["local-agent CLI"] --> Loop["Agent loop"]
-    UI["local-agent ui"] --> Loop
+    UI["local-agent ui / desktop"] --> Loop
     Loop --> LLM["Local LLM<br/>Ollama / LM Studio"]
     Loop --> Client["MCP client manager"]
     Client --> Workspace["Workspace MCP server<br/>notes, tasks, inbox, fetch"]
@@ -128,6 +137,41 @@ That binds to `http://127.0.0.1:8765` by default, prints the URL, and opens a br
 - `--no-browser` prints the URL without opening a window
 
 The UI is a self-contained HTML/CSS/JS app served by FastAPI. It does not need Node, npm, or a CDN, so it works offline next to Ollama or LM Studio.
+
+## Windows Desktop App
+
+Install the optional desktop extra and open a native window:
+
+```bash
+pip install -e ".[desktop]"
+local-agent desktop
+```
+
+Useful flags:
+
+- `--workspace examples/sample_workspace`
+- `--provider ollama|lmstudio|custom`
+- `--model <name>`
+- `--port 8765`
+
+`local-agent desktop` starts the FastAPI UI on `127.0.0.1` (default port `8765`, or a free port if that one is busy) and opens a `pywebview` window. If `pywebview` is not installed, it falls back to the default system browser.
+
+Download the packaged Windows build from the [latest release](https://github.com/austinslatey/local-llm-agent/releases/latest) as `LocalLLMAgent.exe`. Permanent asset URL:
+
+`https://github.com/austinslatey/local-llm-agent/releases/latest/download/LocalLLMAgent.exe`
+
+### Windows SmartScreen
+
+Until the `.exe` is signed with a code-signing certificate (like Azure Trusted Signing), Windows SmartScreen will show a **"Windows protected your PC"** warning on first launch. Click **More info → Run anyway** to start Local LLM Agent.
+
+### Cut a new Windows `.exe` release
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
 
 Four views cover the portfolio demo:
 
