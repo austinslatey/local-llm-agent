@@ -35,6 +35,10 @@ def test_status_reports_provider_workspace_and_tools(client: TestClient, sample_
     tool_names = {tool["name"] for tool in payload["tools"]}
     assert "list_tasks" in tool_names
     assert "triage_inbox" in tool_names
+    assert "email_status" in tool_names
+    assert "list_email" in tool_names
+    assert payload["email"]["configured"] is False
+    assert payload["email"]["source"] == "mailbox"
 
 
 def test_status_lists_builtin_tools_without_spawning_mcp(
@@ -111,7 +115,10 @@ def test_run_mock_mode_returns_tool_trace(client: TestClient) -> None:
     follow_payload = follow.json()
     assert follow_payload["status"] == "completed"
     assert "nothing further to add" not in follow_payload["output"].lower()
-    assert "cannot connect to your email" in follow_payload["output"].lower()
+    assert "not configured" in follow_payload["output"].lower()
+    assert "vendor-renewal" not in follow_payload["output"].lower()
+    assert "Vendor renewal ping" not in follow_payload["output"]
+    assert {event["name"] for event in follow_payload["tool_events"]} == {"email_status"}
 
     detail = client.get(f"/api/traces/{payload['trace_id']}")
     assert detail.status_code == 200

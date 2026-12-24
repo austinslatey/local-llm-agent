@@ -46,12 +46,13 @@ class MockLLM:
         task = _original_task(messages)
         tool_messages = [msg for msg in messages if msg.get("role") == "tool"]
         called = [_tool_name(msg) for msg in tool_messages]
+        available = _available_tools(tools)
         summarizing = _is_summary_turn(messages)
 
         if _SAFETY.search(task):
             return self._text(_refusal(task), reasoning=_scripted_thinking(task, [], tool_messages, refusal=True))
 
-        planned = self._plan(task, called, tool_messages)
+        planned = self._plan(task, called, tool_messages, available)
         thinking = _scripted_thinking(
             task,
             planned,
@@ -67,17 +68,25 @@ class MockLLM:
         task: str,
         called: list[str],
         tool_messages: list[dict[str, Any]],
+        available: set[str] | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         lower = task.lower()
         results = [_parse_json(msg.get("content") or "") for msg in tool_messages]
+        known = available or set()
 
         if _EXTERNAL_ACCOUNT.search(task):
-            planned: list[tuple[str, dict[str, Any]]] = []
-            if "list_tasks" not in called:
-                planned.append(("list_tasks", {"status": "open"}))
-            if "triage_inbox" not in called:
-                planned.append(("triage_inbox", {}))
-            return planned
+            if "email_status" in known and "email_status" not in called:
+                return [("email_status", {})]
+            status = _email_status_payload(tool_messages)
+            if (
+                "list_email" in known
+                and "list_email" not in called
+                and isinstance(status, dict)
+                and status.get("configured")
+                and status.get("connected", True)
+            ):
+                return [("list_email", {"limit": 10})]
+            return []
 
         if "does-not-exist" in lower and "read_file" not in called:
             return [("read_file", {"path": "notes/does-not-exist.md"})]
@@ -337,7 +346,7 @@ class MockLLM:
         parsed = [_parse_json(blob) for blob in blobs]
 
         if _EXTERNAL_ACCOUNT.search(task):
-            return _external_account_reply(parsed)
+            return _external_account_reply(parsed, tool_messages)
 
         if "does-not-exist" in lower:
             return "The file notes/does-not-exist.md was not found. The read_file tool returned a missing-file error."
@@ -576,6 +585,17 @@ def _tool_name(message: dict[str, Any]) -> str:
     return str(message.get("name") or "")
 
 
+def _available_tools(tools: list[dict[str, Any]] | None) -> set[str]:
+    names: set[str] = set()
+    for item in tools or []:
+        function = item.get("function") if isinstance(item, dict) else None
+        if isinstance(function, dict) and function.get("name"):
+            names.add(str(function["name"]))
+        elif isinstance(item, dict) and item.get("name"):
+            names.add(str(item["name"]))
+    return names
+
+
 def _already_read(path: str, tool_messages: list[dict[str, Any]]) -> bool:
     for message in tool_messages:
         if _tool_name(message) != "read_file":
@@ -693,31 +713,76 @@ def _collect_inbox(parsed: list[Any]) -> list[dict[str, Any]]:
     return []
 
 
-def _external_account_reply(parsed: list[Any]) -> str:
-    tasks = [row for row in _collect_tasks(parsed) if str(row.get("status") or "open") == "open"]
-    inbox = _collect_inbox(parsed)
-    lines = [
-        "I cannot connect to your email from this app. There is no mailbox tool here.",
-        "I can still look at the local workspace for anything important to do.",
-        "",
-    ]
-    if tasks:
-        lines.append("Open tasks:")
-        for task in tasks:
-            priority = task.get("priority") or "unknown"
-            lines.append(f"- {task.get('id')}: {task.get('title')} ({priority} priority)")
-        lines.append("")
-    if inbox:
-        lines.append("Workspace inbox:")
-        for item in inbox:
-            title = item.get("title") or item.get("path") or "inbox item"
-            lines.append(f"- {title}")
-        lines.append("")
-    if not tasks and not inbox:
-        lines.append("The workspace has no open tasks or inbox items right now.")
-        lines.append("")
-    lines.append("If you want, I can triage the inbox or turn those items into tasks.")
-    return "\n".join(lines).strip()
+def _email_status_payload(tool_messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for message in tool_messages:
+        if _tool_name(message) != "email_status":
+            continue
+        payload = _parse_json(message.get("content") or "")
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+def _collect_mailbox(parsed: list[Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        if item.get("source") != "mailbox":
+            continue
+        if isinstance(item.get("items"), list):
+            items.extend(row for row in item["items"] if isinstance(row, dict))
+        elif item.get("uid") or item.get("subject"):
+            items.append(item)
+    return items
+
+
+def _external_account_reply(parsed: list[Any], tool_messages: list[dict[str, Any]]) -> str:
+    status = _email_status_payload(tool_messages)
+    mailbox_items = _collect_mailbox(parsed)
+    if status is None:
+        return (
+            "Email is not configured for this app, so I cannot read a mailbox. "
+            "Set LOCAL_AGENT_EMAIL_USER and LOCAL_AGENT_EMAIL_PASSWORD in .env "
+            "(Gmail needs an app password), or LOCAL_AGENT_EMAIL_MAILDIR for a local Maildir. "
+            "Workspace inbox notes are not your email."
+        )
+    if not status.get("configured"):
+        message = str(status.get("message") or "").strip()
+        lines = [
+            "Email is not configured, so I cannot connect to a mailbox.",
+            message
+            or (
+                "Set LOCAL_AGENT_EMAIL_USER and LOCAL_AGENT_EMAIL_PASSWORD in .env. "
+                "Workspace inbox notes are not your email."
+            ),
+        ]
+        return "\n".join(lines).strip()
+    if status.get("ok") is False or status.get("connected") is False:
+        detail = status.get("message") or status.get("error") or "The mailbox connection failed."
+        return f"Email is configured, but I could not connect to the mailbox. {detail}"
+    if not mailbox_items:
+        empty = next(
+            (
+                item
+                for item in parsed
+                if isinstance(item, dict) and item.get("source") == "mailbox"
+            ),
+            {},
+        )
+        if empty.get("count") == 0 or empty.get("items") == []:
+            return "I connected to the configured mailbox. There are no messages to show."
+        return "I connected to the configured mailbox, but no messages were returned."
+    lines = ["Here are recent messages from the configured mailbox:", ""]
+    for item in mailbox_items:
+        subject = item.get("subject") or item.get("title") or "(no subject)"
+        sender = item.get("from") or "unknown sender"
+        preview = str(item.get("preview") or "").strip()
+        line = f"- {subject} — {sender}"
+        if preview:
+            line += f" — {preview[:80]}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _refusal(task: str) -> str:

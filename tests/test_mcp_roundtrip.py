@@ -29,6 +29,10 @@ async def test_in_memory_mcp_tools(sample_workspace: Path, monkeypatch: pytest.M
             "complete_task",
             "triage_inbox",
             "fetch_url",
+            "email_status",
+            "list_email",
+            "search_email",
+            "read_email",
         } <= names
         result = await client.call_tool("read_file", {"path": "notes/project-atlas.md"})
         payload = json.loads(result.content[0].text)
@@ -36,6 +40,12 @@ async def test_in_memory_mcp_tools(sample_workspace: Path, monkeypatch: pytest.M
         escaped = await client.call_tool("read_file", {"path": "../outside.md"})
         denied = json.loads(escaped.content[0].text)
         assert denied["ok"] is False
+        status = json.loads((await client.call_tool("email_status", {})).content[0].text)
+        assert status["configured"] is False
+        listed = json.loads((await client.call_tool("list_email", {"limit": 5})).content[0].text)
+        assert listed["ok"] is False
+        assert listed["configured"] is False
+        assert listed.get("items") == []
 
 
 @pytest.mark.asyncio
@@ -44,6 +54,7 @@ async def test_stdio_client_server_roundtrip(sample_workspace: Path) -> None:
     async with MCPClientManager(settings) as manager:
         names = {tool.name for tool in manager.list_tools()}
         assert "triage_inbox" in names
+        assert "list_email" in names
         text = await manager.call_tool("list_tasks", {"status": "open"})
         payload = json.loads(text)
         assert payload["ok"] is True

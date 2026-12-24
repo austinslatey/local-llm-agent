@@ -98,9 +98,11 @@ def ensure_writable_workspace(destination: Path | None = None) -> Path:
 
 
 def load_env() -> None:
-    """Load `.env` from the repo root, then the current working directory."""
+    """Load `.env` from the repo root, the working directory, then the user data dir."""
     load_dotenv(repo_root() / ".env", override=False)
     load_dotenv(Path.cwd() / ".env", override=False)
+    if is_frozen():
+        load_dotenv(user_data_dir() / ".env", override=False)
 
 
 def resolve_path(value: str | Path, *, base: Path | None = None) -> Path:

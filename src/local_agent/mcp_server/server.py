@@ -1,4 +1,4 @@
-"""MCP server exposing sandboxed workspace, notes, tasks, and fetch tools."""
+"""MCP server exposing sandboxed workspace, notes, tasks, fetch, and mailbox tools."""
 
 from __future__ import annotations
 
@@ -8,6 +8,11 @@ from typing import Any
 
 from mcp.server import MCPServer
 
+from local_agent.email_mailbox import MailboxError, unconfigured_result
+from local_agent.email_mailbox import email_status as email_status_impl
+from local_agent.email_mailbox import list_email as list_email_impl
+from local_agent.email_mailbox import read_email as read_email_impl
+from local_agent.email_mailbox import search_email as search_email_impl
 from local_agent.mcp_server import workspace as ws
 from local_agent.mcp_server.fetch import FetchError
 from local_agent.mcp_server.fetch import fetch_url as fetch_url_impl
@@ -16,7 +21,8 @@ mcp = MCPServer(
     "local-workspace",
     instructions=(
         "Sandboxed tools for a local workspace: list and search notes, read files, "
-        "write markdown notes, manage tasks, triage inbox items, and fetch public URLs."
+        "write markdown notes, manage tasks, triage inbox items, fetch public URLs, "
+        "and read a configured IMAP or Maildir mailbox. Workspace inbox notes are not email."
     ),
 )
 
@@ -130,6 +136,47 @@ def fetch_url(url: str) -> str:
         return _error(exc)
 
 
+def _mailbox_call(fn, *args, **kwargs) -> str:
+    try:
+        return _dump(fn(*args, **kwargs))
+    except MailboxError as exc:
+        payload = unconfigured_result()
+        if payload.get("configured"):
+            return _error(exc)
+        payload["error"] = type(exc).__name__
+        payload["message"] = str(exc)
+        return _dump(payload)
+    except OSError as exc:
+        return _error(exc)
+
+
+@mcp.tool(name="email_status")
+def email_status() -> str:
+    """Report whether a real mailbox is configured. Does not read workspace inbox notes."""
+    try:
+        return _dump(email_status_impl(connect=True))
+    except (MailboxError, OSError) as exc:
+        return _error(exc)
+
+
+@mcp.tool(name="list_email")
+def list_email(limit: int = 10, unread_only: bool = False) -> str:
+    """List recent messages from the configured mailbox. Never returns workspace sample files."""
+    return _mailbox_call(list_email_impl, limit=limit, unread_only=unread_only)
+
+
+@mcp.tool(name="search_email")
+def search_email(query: str, limit: int = 10) -> str:
+    """Search the configured mailbox by subject or body text."""
+    return _mailbox_call(search_email_impl, query, limit=limit)
+
+
+@mcp.tool(name="read_email")
+def read_email(uid: str) -> str:
+    """Read one message from the configured mailbox by uid from list_email or search_email."""
+    return _mailbox_call(read_email_impl, uid)
+
+
 def create_server() -> MCPServer:
     return mcp
 
@@ -148,5 +195,8 @@ async def list_builtin_tools() -> list[dict[str, Any]]:
 
 
 def main() -> None:
+    from local_agent.config import load_env
+
+    load_env()
     ws.ensure_workspace(ws.default_workspace())
     mcp.run(transport="stdio")
