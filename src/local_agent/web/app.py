@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from local_agent.agent import Agent, AgentResult
 from local_agent.config import Settings, bundled_static_dir, load_settings
 from local_agent.evals.runner import load_dataset, run_evals
+from local_agent.hardware import detect_hardware
 from local_agent.llm import ChatModel, LocalLLM, probe_server
 from local_agent.mcp_client import MCPClientManager
 from local_agent.mcp_server.server import list_builtin_tools
@@ -32,6 +33,7 @@ from local_agent.mcp_server.workspace import (
     read_file,
 )
 from local_agent.mock_llm import MockLLM
+from local_agent.recommender import recommend_models
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -94,6 +96,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "hint": probe.get("hint"),
             "tools": tools,
             "tools_error": tools_error,
+        }
+
+    @app.get("/api/hardware")
+    async def hardware() -> dict[str, Any]:
+        snapshot = await asyncio.to_thread(detect_hardware, app.state.settings.workspace)
+        installed: list[str] = []
+        try:
+            probe = await asyncio.to_thread(probe_server, app.state.settings)
+            if probe.get("ok"):
+                installed = [str(name) for name in (probe.get("models") or [])]
+        except Exception:  # noqa: BLE001 - recommendations still work if Ollama/LM Studio is offline
+            installed = []
+        payload = recommend_models(snapshot, installed_models=installed)
+        return {
+            "ok": True,
+            "hardware": snapshot.to_dict(),
+            "tier_label": payload["tier_label"],
+            "summary": payload["hardware_summary"],
+            "top_pick": payload["top_pick"],
+            "recommendations": payload["recommendations"],
         }
 
     @app.post("/api/run")

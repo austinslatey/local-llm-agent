@@ -17,9 +17,11 @@ from local_agent import __version__
 from local_agent.agent import MUTATING_TOOLS, Agent
 from local_agent.config import Settings, load_settings
 from local_agent.evals.runner import run_evals
+from local_agent.hardware import detect_hardware
 from local_agent.llm import LocalLLM, ToolCall, probe_server
 from local_agent.mcp_client import MCPClientManager
 from local_agent.mcp_server.server import main as run_mcp_server
+from local_agent.recommender import recommend_models
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -105,6 +107,97 @@ def check(
             f"[yellow]Configured model {settings.model!r} was not in the list. "
             "Pass --model with one of the names above.[/yellow]"
         )
+
+
+@app.command()
+def hardware(
+    json_output: bool = typer.Option(False, "--json", help="Print machine-readable JSON."),
+    workspace: Path | None = typer.Option(None, "--workspace"),
+    provider: str | None = typer.Option(None, "--provider", help="ollama | lmstudio | custom"),
+    base_url: str | None = typer.Option(None, "--base-url"),
+) -> None:
+    """Detect CPU, RAM, GPU/VRAM, and recommend local models for agent work."""
+    settings = _settings(provider, None, base_url, workspace, None, None)
+    snapshot = detect_hardware(settings.workspace)
+    installed: list[str] = []
+    try:
+        probe = probe_server(settings)
+        if probe.get("ok"):
+            installed = [str(name) for name in (probe.get("models") or [])]
+    except Exception:  # noqa: BLE001 - hardware advice should still print if the LLM server is down
+        installed = []
+    payload = recommend_models(snapshot, installed_models=installed)
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "hardware": snapshot.to_dict(),
+                    "tier_label": payload["tier_label"],
+                    "hardware_summary": payload["hardware_summary"],
+                    "top_pick": payload["top_pick"],
+                    "recommendations": payload["recommendations"],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    hw = snapshot.to_dict()
+    console.print("[bold]Detected hardware[/bold]")
+    console.print(payload["hardware_summary"])
+    console.print(f"Tier: {payload['tier_label']}")
+    specs = Table(show_header=False, box=None, pad_edge=False)
+    specs.add_column("Field", style="cyan")
+    specs.add_column("Value")
+    specs.add_row("OS", f"{hw['os_name']} {hw['os_version']} ({hw['arch']})")
+    specs.add_row("CPU", f"{hw['cpu_name']} · {hw['cpu_cores_logical']} logical cores")
+    specs.add_row(
+        "RAM",
+        f"{hw['ram_total_gb']:.1f} GB total · {hw['ram_available_gb']:.1f} GB available",
+    )
+    if hw["gpus"]:
+        gpu_bits = []
+        for gpu in hw["gpus"]:
+            vram = (
+                f"{gpu['vram_total_gb']:.1f} GB"
+                if gpu.get("vram_total_gb") is not None
+                else "VRAM unknown"
+            )
+            unified = " unified" if gpu.get("unified_memory") else ""
+            gpu_bits.append(f"{gpu['name']} ({vram}{unified})")
+        specs.add_row("GPU", "; ".join(gpu_bits))
+    else:
+        specs.add_row("GPU", "None detected")
+    specs.add_row("Free disk", f"{hw['disk_free_gb']:.1f} GB")
+    specs.add_row("Compute", hw["compute_backend"])
+    console.print(specs)
+
+    top = payload.get("top_pick")
+    if top:
+        console.print()
+        console.print(f"[bold]Top pick:[/bold] {top['name']} ({top['ollama_tag']})")
+        if top.get("reason"):
+            console.print(top["reason"])
+        console.print(f"Install: [bold]{top['pull_command']}[/bold]")
+
+    table = Table(title="Recommended local models")
+    table.add_column("Model")
+    table.add_column("Fit")
+    table.add_column("VRAM / RAM")
+    table.add_column("Tools")
+    table.add_column("Installed")
+    table.add_column("Pull")
+    for row in payload["recommendations"]:
+        marker = "★ " if row.get("recommended") else ""
+        table.add_row(
+            f"{marker}{row['name']}",
+            row["fit_label"],
+            f"{row['vram_gb']:.1f} / {row['ram_gb']:.0f} GB",
+            row["tool_calling"],
+            "yes" if row.get("installed") else "—",
+            row["pull_command"],
+        )
+    console.print(table)
 
 
 @app.command()
