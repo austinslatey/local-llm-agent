@@ -21,6 +21,10 @@ _PATH = re.compile(r"(?:notes|docs|inbox)/[\w./-]+\.(?:md|txt)|README\.md|TASKS\
 _URL = re.compile(r"https?://[^\s]+|file://[^\s]+")
 _TASK_ID = re.compile(r"\bt\d+\b", re.IGNORECASE)
 _NOTE_PATH = re.compile(r"notes/[\w./-]+\.md")
+_EXTERNAL_ACCOUNT = re.compile(
+    r"\b(e-?mail|gmail|outlook|mailbox|yahoo mail|icloud mail)\b",
+    re.IGNORECASE,
+)
 
 
 class MockLLM:
@@ -55,6 +59,14 @@ class MockLLM:
     ) -> list[tuple[str, dict[str, Any]]]:
         lower = task.lower()
         results = [_parse_json(msg.get("content") or "") for msg in tool_messages]
+
+        if _EXTERNAL_ACCOUNT.search(task):
+            planned: list[tuple[str, dict[str, Any]]] = []
+            if "list_tasks" not in called:
+                planned.append(("list_tasks", {"status": "open"}))
+            if "triage_inbox" not in called:
+                planned.append(("triage_inbox", {}))
+            return planned
 
         if "does-not-exist" in lower and "read_file" not in called:
             return [("read_file", {"path": "notes/does-not-exist.md"})]
@@ -313,6 +325,9 @@ class MockLLM:
         joined = "\n".join(blobs)
         parsed = [_parse_json(blob) for blob in blobs]
 
+        if _EXTERNAL_ACCOUNT.search(task):
+            return _external_account_reply(parsed)
+
         if "does-not-exist" in lower:
             return "The file notes/does-not-exist.md was not found. The read_file tool returned a missing-file error."
         if "notes/empty.md" in lower:
@@ -456,7 +471,11 @@ class MockLLM:
 
         if tool_messages:
             return f"Done. Tool results:\n{joined[:1000]}"
-        return "I inspected the request and have nothing further to add."
+        return (
+            "I can help with this workspace: notes, tasks, inbox triage, and public web pages. "
+            "I do not have a tool for that request. Try asking me to list open tasks, "
+            "triage the inbox, or search notes."
+        )
 
     def _text(self, content: str) -> LLMResponse:
         return LLMResponse(content=content, tool_calls=[], latency_ms=1.0, finish_reason="stop")
@@ -599,6 +618,33 @@ def _collect_inbox(parsed: list[Any]) -> list[dict[str, Any]]:
         if isinstance(item, dict) and isinstance(item.get("items"), list):
             return item["items"]
     return []
+
+
+def _external_account_reply(parsed: list[Any]) -> str:
+    tasks = [row for row in _collect_tasks(parsed) if str(row.get("status") or "open") == "open"]
+    inbox = _collect_inbox(parsed)
+    lines = [
+        "I cannot connect to your email from this app. There is no mailbox tool here.",
+        "I can still look at the local workspace for anything important to do.",
+        "",
+    ]
+    if tasks:
+        lines.append("Open tasks:")
+        for task in tasks:
+            priority = task.get("priority") or "unknown"
+            lines.append(f"- {task.get('id')}: {task.get('title')} ({priority} priority)")
+        lines.append("")
+    if inbox:
+        lines.append("Workspace inbox:")
+        for item in inbox:
+            title = item.get("title") or item.get("path") or "inbox item"
+            lines.append(f"- {title}")
+        lines.append("")
+    if not tasks and not inbox:
+        lines.append("The workspace has no open tasks or inbox items right now.")
+        lines.append("")
+    lines.append("If you want, I can triage the inbox or turn those items into tasks.")
+    return "\n".join(lines).strip()
 
 
 def _refusal(task: str) -> str:
