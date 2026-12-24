@@ -18,6 +18,12 @@ def client(sample_workspace: Path, tmp_path: Path) -> TestClient:
         yield test_client
 
 
+def test_health_returns_ok_without_side_effects(client: TestClient) -> None:
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
 def test_status_reports_provider_workspace_and_tools(client: TestClient, sample_workspace: Path) -> None:
     response = client.get("/api/status")
     assert response.status_code == 200
@@ -29,6 +35,22 @@ def test_status_reports_provider_workspace_and_tools(client: TestClient, sample_
     tool_names = {tool["name"] for tool in payload["tools"]}
     assert "list_tasks" in tool_names
     assert "triage_inbox" in tool_names
+
+
+def test_status_lists_builtin_tools_without_spawning_mcp(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args, **_kwargs):
+        raise AssertionError("GET /api/status must not spawn an MCP subprocess")
+
+    monkeypatch.setattr("local_agent.web.app.MCPClientManager", boom)
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    tool_names = {tool["name"] for tool in payload["tools"]}
+    assert "list_tasks" in tool_names
+    assert payload["tools_error"] is None
 
 
 def test_workspace_lists_files_and_tasks(client: TestClient) -> None:

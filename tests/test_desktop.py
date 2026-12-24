@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
+from local_agent.config import load_settings
 from local_agent.desktop import (
     frozen_resource_root,
     open_desktop_window,
@@ -16,6 +23,8 @@ from local_agent.desktop import (
     resolve_sample_workspace,
     resolve_static_dir,
     select_port,
+    smoke_test_ui_server,
+    wait_until_ready,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +94,64 @@ def test_open_desktop_window_falls_back_when_pywebview_missing(monkeypatch) -> N
     monkeypatch.setitem(sys.modules, "webview", None)
     assert pywebview_available() is False
     assert open_desktop_window("http://127.0.0.1:8765") is False
+
+
+class _HealthOnlyHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
+        if self.path == "/api/health":
+            body = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A003
+        return
+
+
+def test_wait_until_ready_polls_health_endpoint() -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HealthOnlyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        wait_until_ready(f"http://{host}:{port}", timeout=2.0)
+    finally:
+        server.shutdown()
+        thread.join(timeout=2.0)
+
+
+def test_wait_until_ready_fails_fast_on_server_thread_exception() -> None:
+    server_error: list[BaseException] = [RuntimeError("uvicorn failed to bind")]
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="uvicorn failed to bind"):
+        wait_until_ready(
+            "http://127.0.0.1:1",
+            timeout=5.0,
+            server_error=server_error,
+        )
+    assert time.monotonic() - started < 1.0
+
+
+def test_wait_until_ready_fails_fast_when_server_thread_exits() -> None:
+    thread = threading.Thread(target=lambda: None, name="dead-ui-server")
+    thread.start()
+    thread.join(timeout=1.0)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="exited before becoming ready"):
+        wait_until_ready("http://127.0.0.1:1", timeout=5.0, thread=thread)
+    assert time.monotonic() - started < 1.0
+
+
+def test_smoke_test_ui_server_serves_health_and_status(
+    sample_workspace: Path, tmp_path: Path
+) -> None:
+    settings = load_settings(workspace=sample_workspace, runs_dir=tmp_path / "runs")
+    smoke_test_ui_server(settings, port=0)
 
 
 def test_landing_page_contains_smartscreen_modal_and_download_urls() -> None:
