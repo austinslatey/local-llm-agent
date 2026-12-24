@@ -199,6 +199,18 @@ Download the packaged Windows build from the [latest release](https://github.com
 
 Until the `.exe` is signed with a code-signing certificate (like Azure Trusted Signing), Windows SmartScreen will show a **"Windows protected your PC"** warning on first launch. Click **More info → Run anyway** to start Local LLM Agent.
 
+### In-app Updates
+
+The packaged Windows `.exe` checks GitHub Releases for a newer build. When a newer release exists, the header **Update** button shows the current version and a teal update-available indicator dot.
+
+![Header Update button showing Update v0.1.2 with a teal update-available indicator dot](docs/media/update-badge.png)
+
+Click **Update** to open the **Software update** modal. It shows the current version, the latest GitHub Release, and the release notes. In the Windows `.exe`, **Install & Restart** downloads the new `LocalLLMAgent.exe`, verifies it against the published SHA-256 checksum, replaces the running binary, and relaunches the app. **Check again** re-queries GitHub Releases.
+
+The screenshots show an update from `v0.1.2` to `v0.1.3`.
+
+![Software update modal showing Current v0.1.2, Latest v0.1.3, release notes, Install and Restart, and Check again](docs/media/update-modal.png)
+
 ### Cut a new Windows `.exe` release
 
 ```bash
@@ -222,7 +234,7 @@ Mock mode lets you record the UI even when a local model is not running:
 local-agent ui --no-browser --workspace examples/sample_workspace
 ```
 
-Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. While the run is in progress, Agent Studio shows the mock model's scripted thinking plus the current step (waiting on the model, tool calls, and tool results). Use **Copy prompt**, **Copy thinking**, and **Copy output** to grab those texts for debugging. The packaged Windows app also has an **Update** button that checks GitHub Releases and can install a newer `LocalLLMAgent.exe`.
+Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. While the run is in progress, Agent Studio shows the mock model's scripted thinking plus the current step (waiting on the model, tool calls, and tool results). Use **Copy prompt**, **Copy thinking**, and **Copy output** to grab those texts for debugging. The packaged Windows app also has an **Update** button; see [In-app Updates](#in-app-updates).
 
 ## MCP server and extra tools
 
