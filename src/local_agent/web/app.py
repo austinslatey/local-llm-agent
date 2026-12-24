@@ -21,6 +21,7 @@ from local_agent.config import Settings, bundled_static_dir, load_settings
 from local_agent.evals.runner import load_dataset, run_evals
 from local_agent.llm import ChatModel, LocalLLM, probe_server
 from local_agent.mcp_client import MCPClientManager
+from local_agent.mcp_server.server import list_builtin_tools
 from local_agent.mcp_server.workspace import (
     TEXT_SUFFIXES,
     WorkspaceError,
@@ -60,6 +61,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/api/health")
+    def health() -> dict[str, bool]:
+        """Liveness probe with no network calls or subprocesses."""
+        return {"ok": True}
+
     @app.get("/api/status")
     async def status(
         provider: str | None = None,
@@ -72,7 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        probe = probe_server(current)
+        probe = await asyncio.to_thread(probe_server, current)
         tools, tools_error = await _discover_tools(current)
         return {
             "ok": True,
@@ -279,19 +285,28 @@ def _settings_for_run(settings: Settings, payload: RunRequest) -> Settings:
 
 
 async def _discover_tools(settings: Settings) -> tuple[list[dict[str, Any]], str | None]:
+    """List tools for the UI without spawning the frozen onefile MCP server."""
     try:
-        async with MCPClientManager(settings) as runtime:
-            tools = [
+        tools = await list_builtin_tools()
+    except Exception as exc:  # noqa: BLE001 - status should still render if MCP fails
+        return [], str(exc)
+
+    if not settings.mcp_config.is_file():
+        return tools, None
+
+    try:
+        async with MCPClientManager(settings, include_builtin=False) as runtime:
+            tools.extend(
                 {
                     "name": tool.name,
                     "server": tool.server,
                     "description": tool.description,
                 }
                 for tool in runtime.list_tools()
-            ]
+            )
             return tools, None
-    except Exception as exc:  # noqa: BLE001 - status should still render if MCP fails
-        return [], str(exc)
+    except Exception as exc:  # noqa: BLE001 - builtin tools should still render
+        return tools, str(exc)
 
 
 async def _execute_run(
