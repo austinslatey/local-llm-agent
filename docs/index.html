@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Local LLM Agent — Private Task Automation for Windows</title>
+    <meta
+      name="description"
+      content="A private Windows desktop agent for Ollama and LM Studio with MCP tools, a live trace inspector, and a 50-case eval harness."
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M8 20.5 16 8l8 12.5h-4.2L16 14l-3.8 6.5H8Z' fill='white'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Local LLM Agent</span>
+      </a>
+      <nav class="site-nav" aria-label="Page">
+        <a href="#demo">Demo</a>
+        <a href="#features">Features</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="https://github.com/austinslatey/local-llm-agent">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <p class="eyebrow">Windows desktop · 100% local</p>
+        <h1>Local LLM Agent — Private Task Automation for Windows</h1>
+        <p class="lede">
+          Run a private task-automation agent next to Ollama or LM Studio. Inspect every MCP tool
+          call, keep a JSONL trace of each run, and grade the loop with a 50-case eval harness —
+          without sending workspace files to a cloud model.
+        </p>
+        <div class="hero-actions">
+          <button class="btn btn-primary js-download" type="button">Download for Windows (.exe)</button>
+          <a class="btn btn-secondary" href="https://github.com/austinslatey/local-llm-agent">View on GitHub</a>
+        </div>
+        <ul class="hero-pills">
+          <li>Ollama &amp; LM Studio</li>
+          <li>Built-in MCP server</li>
+          <li>50-case eval harness</li>
+          <li>100% local</li>
+        </ul>
+      </section>
+
+      <section id="demo" class="section">
+        <div class="section-head">
+          <h2>UI dashboard demo</h2>
+          <p>A live mock-mode walkthrough of Agent Studio, Workspace &amp; Tasks, Traces, and Evals.</p>
+        </div>
+        <figure class="demo-frame">
+          <video
+            controls
+            autoplay
+            playsinline
+            muted
+            loop
+            poster="media/dashboard-demo.gif"
+            preload="metadata"
+          >
+            <source src="media/dashboard-demo.mp4" type="video/mp4" />
+            Your browser can play the
+            <a href="media/dashboard-demo.mp4">MP4 demo</a>
+            or view the
+            <a href="media/dashboard-demo.gif">animated GIF</a>.
+          </video>
+          <figcaption>
+            Mock inbox triage with streaming tool-call cards, then workspace preview, trace timeline,
+            and eval pass-rate breakdown.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section id="features" class="section">
+        <div class="section-head">
+          <h2>Built for local models and inspectable tools</h2>
+          <p>Four pieces that make the agent usable as a daily Windows tool and as a portfolio demo.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="card">
+            <h3>Local LLMs via Ollama / LM Studio</h3>
+            <p>
+              Point the agent at <code>http://localhost:11434/v1</code> or LM Studio on port 1234.
+              The same OpenAI-compatible client also accepts a custom base URL.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Custom MCP Tool Server</h3>
+            <p>
+              Notes, tasks, inbox triage, and public URL fetch stay sandboxed to a workspace root.
+              Extra stdio MCP servers can be attached from a JSON config.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Live Tool-Call Trace Inspector</h3>
+            <p>
+              Agent Studio streams each tool call as it lands. Traces keep the step-by-step JSONL
+              timeline so you can see arguments, results, and latency.
+            </p>
+          </article>
+          <article class="card">
+            <h3>50-Case Eval Harness</h3>
+            <p>
+              Grade tool selection, triage, missing files, and safety refusals. Mock mode runs the
+              suite offline and writes a Markdown failure report.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section">
+        <div class="section-head">
+          <h2>Quickstart</h2>
+          <p>Download the Windows build, or run the same dashboard from Python.</p>
+        </div>
+        <ol class="steps">
+          <li>
+            <strong>Download</strong> <code>LocalLLMAgent.exe</code> from the latest GitHub Release.
+          </li>
+          <li>
+            <strong>Launch</strong> the executable. On first run, Windows SmartScreen may ask you to
+            confirm an unsigned app.
+          </li>
+          <li>
+            <strong>Connect a model</strong> with Ollama or LM Studio, or keep mock mode on to explore
+            the dashboard offline.
+          </li>
+          <li>
+            <strong>From source:</strong>
+            <pre><code>pip install -e ".[desktop]"
+local-agent desktop</code></pre>
+          </li>
+        </ol>
+        <div class="hero-actions">
+          <button class="btn btn-primary js-download" type="button">Download for Windows (.exe)</button>
+          <a class="btn btn-secondary" href="https://github.com/austinslatey/local-llm-agent/releases/latest">Latest release</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>Local LLM Agent · MIT License</p>
+      <p>
+        <a href="https://github.com/austinslatey/local-llm-agent">GitHub repository</a>
+        ·
+        <a href="https://github.com/austinslatey/local-llm-agent/releases/latest">Releases</a>
+        ·
+        <a href="https://github.com/austinslatey/local-llm-agent/releases/latest/download/LocalLLMAgent.exe">LocalLLMAgent.exe</a>
+      </p>
+    </footer>
+
+    <div id="smartscreen-modal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <div
+        class="modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="smartscreen-title"
+        aria-describedby="smartscreen-copy"
+      >
+        <h2 id="smartscreen-title">Windows SmartScreen Notice</h2>
+        <p id="smartscreen-copy">
+          One Windows quirk to expect: until you buy a code-signing certificate (like Azure Trusted
+          Signing), Windows SmartScreen will show a "Windows protected your PC" warning on first
+          launch, where you click More info → Run anyway.
+        </p>
+        <ol class="smartscreen-steps">
+          <li>
+            <span class="step-index">1</span>
+            <div>
+              <strong>Click More info</strong>
+              <p>On the SmartScreen dialog titled “Windows protected your PC”.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-index">2</span>
+            <div>
+              <strong>Click Run anyway</strong>
+              <p>Windows then launches Local LLM Agent.</p>
+            </div>
+          </li>
+        </ol>
+        <div class="modal-actions">
+          <a
+            id="continue-download"
+            class="btn btn-primary"
+            href="https://github.com/austinslatey/local-llm-agent/releases/latest/download/LocalLLMAgent.exe"
+          >
+            Continue &amp; Download LocalLLMAgent.exe
+          </a>
+          <button class="btn btn-secondary" type="button" data-close-modal>Cancel</button>
+        </div>
+        <p class="modal-fallback">
+          If the direct download does not start, open the
+          <a href="https://github.com/austinslatey/local-llm-agent/releases/latest">latest GitHub Release</a>.
+        </p>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
