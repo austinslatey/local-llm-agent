@@ -11,10 +11,13 @@ from fastapi.testclient import TestClient
 
 from local_agent.config import load_settings
 from local_agent.updater import (
+    CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW,
     UpdateCheckResult,
     check_for_update,
     download_and_stage_update,
     is_newer_version,
+    launch_windows_updater,
     parse_release_payload,
     parse_version,
     render_windows_updater_script,
@@ -159,9 +162,41 @@ def test_windows_updater_script_waits_replaces_and_relaunches(tmp_path: Path) ->
     assert 'move /Y "%STAGED%" "%CURRENT%"' in script
     assert 'start "" "%CURRENT%"' in script
     assert 'del "%~f0"' in script
+    # Bare `find "pid"` waits on stdin and can hang a detached updater forever.
+    assert '| find "' not in script
+    assert 'find "%PID%"' not in script
+    assert "findstr.exe" in script
+    assert '"%PIDFILE%"' in script
     written = write_windows_updater_script(staged, current, 4242, tmp_path / "update.cmd")
     assert written.is_file()
     assert "4242" in written.read_text(encoding="utf-8")
+
+
+def test_launch_windows_updater_hides_console_without_detaching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = tmp_path / "LocalLLMAgent.exe.update"
+    current = tmp_path / "LocalLLMAgent.exe"
+    staged.write_bytes(b"new")
+    current.write_bytes(b"old")
+    captured: dict[str, object] = {}
+
+    def fake_popen(*args: object, **kwargs: object) -> object:
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr("local_agent.updater.sys.platform", "win32")
+    monkeypatch.setattr("local_agent.updater.subprocess.Popen", fake_popen)
+    script_path = launch_windows_updater(staged, current, 39844)
+    assert script_path.is_file()
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    flags = int(kwargs["creationflags"])
+    assert flags & CREATE_NO_WINDOW
+    assert flags & CREATE_NEW_PROCESS_GROUP
+    # DETACHED_PROCESS is 0x8; combining it ignores CREATE_NO_WINDOW.
+    assert flags & 0x00000008 == 0
 
 
 def test_update_check_endpoint(sample_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
