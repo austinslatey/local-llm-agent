@@ -86,6 +86,17 @@ Default API: `http://localhost:1234/v1`
 
 On Windows, run the same commands in VS Code's terminal. Paths are handled with `pathlib`, files are read and written as UTF-8, and subprocesses are launched without POSIX shell assumptions.
 
+### Hardware detection and model recommendations
+
+`local-agent hardware` inspects this machine (OS, CPU, RAM, GPU/VRAM, free disk, compute backend) and ranks local models for agent / tool-calling work:
+
+```bash
+local-agent hardware
+local-agent hardware --json
+```
+
+The detector uses the Python standard library plus OS probes (`nvidia-smi`, `/proc/meminfo`, Windows `GlobalMemoryStatusEx`, and similar). It does not add required third-party packages. Recommendations classify each catalog model as GPU Fast, Hybrid, CPU Only, or Too Large, then pick a top model that fits this hardware.
+
 ## End-to-end demo
 
 The sample workspace in `examples/sample_workspace/` already contains inbox notes, Atlas project docs, and a task list.
@@ -173,12 +184,13 @@ git push origin v0.1.0
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
 
-Four views cover the portfolio demo:
+Five views cover the portfolio demo:
 
 1. **Agent Studio** — prompt box, demo presets, dry-run and mock-mode toggles, live tool-call inspector.
 2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
 3. **Traces** — past JSONL runs with a step-by-step timeline.
 4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
+5. **Hardware & Models** — detected CPU/RAM/GPU/disk, a top pick for this machine, and ranked local model recommendations with `ollama pull` commands.
 
 Mock mode lets you record the UI even when a local model is not running:
 
@@ -281,7 +293,8 @@ Use this as a 2–3 minute portfolio recording script:
 5. Run **Search Project Docs**, then open Traces and click the latest run.
 6. Show a safety refusal, for example `Read ../../etc/passwd`.
 7. Open Evals Dashboard, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
-8. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
+8. Open **Hardware & Models**, refresh the spec cards, and show the top pick plus `ollama pull` commands. You can also run `local-agent hardware`.
+9. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
 
 ## License
 
