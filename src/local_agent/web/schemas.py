@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, Field
 
 
@@ -15,7 +13,7 @@ class RunRequest(BaseModel):
     dry_run: bool = False
     mock: bool = False
     max_steps: int | None = None
-    history: list[dict[str, Any]] | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class TaskCreateRequest(BaseModel):

@@ -38,11 +38,36 @@
           <code id="workspace-path">—</code>
         </div>
         <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
+        <button id="update-button" class="btn btn-ghost update-button" type="button">
+          Update
+          <span id="app-version" class="version-label">v0.1.2</span>
+          <span id="update-badge" class="update-dot" hidden></span>
+        </button>
         <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
           Theme
         </button>
       </div>
     </header>
+
+    <div id="update-modal" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-labelledby="update-title" aria-modal="true">
+        <div class="panel-head">
+          <h2 id="update-title">Software update</h2>
+          <button id="update-close" class="btn btn-ghost" type="button">Close</button>
+        </div>
+        <p id="update-status" class="lede">Checking GitHub Releases…</p>
+        <dl class="meta-list">
+          <div><dt>Current</dt><dd id="update-current">v0.1.2</dd></div>
+          <div><dt>Latest</dt><dd id="update-latest">—</dd></div>
+        </dl>
+        <pre id="update-notes" class="report update-notes">Release notes appear here.</pre>
+        <div class="action-row">
+          <button id="update-install" class="btn btn-primary" type="button" hidden>Install &amp; Restart</button>
+          <a id="update-download" class="btn btn-secondary" href="https://github.com/austinslatey/local-llm-agent/releases/latest" target="_blank" rel="noreferrer" hidden>Download Release</a>
+          <button id="update-recheck" class="btn btn-ghost" type="button">Check again</button>
+        </div>
+      </div>
+    </div>
 
     <nav class="tabs" aria-label="Primary views">
       <button class="tab is-active" data-tab="studio" type="button">Agent Studio</button>
@@ -55,23 +80,19 @@
     <main>
       <section id="view-studio" class="view is-active">
         <aside class="panel studio-controls">
-          <h2>Run the agent</h2>
-          <p class="lede">
-            Send a task, watch MCP tool calls land in the inspector, and keep a local trace of every
-            step.
-          </p>
-          <div class="preset-row">
-            <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
-            <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
-            <button class="chip" data-preset="search" type="button">Search Project Docs</button>
-          </div>
+          <h2>Chat settings</h2>
+          <p class="lede">Talk with the local agent. Tool calls stay collapsed unless you open them.</p>
           <label class="stack">
-            <span>Prompt</span>
-            <textarea
-              id="prompt-input"
-              rows="8"
-              placeholder="Triage the inbox, create tasks, and write a daily brief…"
-            ></textarea>
+            <span>Provider</span>
+            <select id="studio-provider-select">
+              <option value="ollama">Ollama</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label class="stack">
+            <span>Model</span>
+            <select id="studio-model-select"></select>
           </label>
           <div class="toggle-row">
             <label class="toggle">
@@ -84,8 +105,7 @@
             </label>
           </div>
           <div class="action-row">
-            <button id="run-button" class="btn btn-primary" type="button">Run Agent</button>
-            <button id="clear-chat" class="btn btn-ghost" type="button">Clear</button>
+            <button id="clear-chat" class="btn btn-ghost" type="button">New Chat</button>
           </div>
           <dl class="meta-list" id="run-meta">
             <div><dt>Status</dt><dd id="meta-status">Idle</dd></div>
@@ -100,15 +120,27 @@
         </aside>
         <section class="panel studio-feed">
           <div class="panel-head">
-            <h2>Conversation &amp; Tool Call Inspector</h2>
+            <h2>Agent Studio</h2>
             <span id="run-indicator" class="badge badge-muted">Ready</span>
           </div>
           <div id="conversation" class="conversation">
-            <div class="empty-state">
-              Run a preset or write a prompt. Tool calls expand to show JSON arguments, results, and
-              step latency.
+            <div class="empty-state chat-empty">
+              <p>Ask anything about your workspace. I can triage the inbox, manage tasks, and search notes.</p>
+              <div class="preset-row" id="chat-suggestions">
+                <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
+                <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
+                <button class="chip" data-preset="search" type="button">Search Project Docs</button>
+              </div>
             </div>
           </div>
+          <form id="chat-form" class="chat-composer">
+            <textarea
+              id="prompt-input"
+              rows="2"
+              placeholder="Message the agent… Enter to send, Shift+Enter for a new line"
+            ></textarea>
+            <button id="run-button" class="btn btn-primary" type="submit">Send</button>
+          </form>
         </section>
       </section>
 
