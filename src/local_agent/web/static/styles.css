@@ -537,6 +537,126 @@ main {
   margin: 1rem 0;
 }
 
+.hardware-stats {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.hardware-stats .stat-card strong {
+  font-size: 1.02rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.eyebrow-label {
+  margin: 0 0 0.25rem;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.top-pick-banner {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, var(--bg-elev)), var(--bg-elev));
+}
+
+.hardware-filters {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.hardware-filters input,
+.hardware-filters select,
+#model-filter,
+#fit-filter {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.48rem 0.65rem;
+  min-width: 8rem;
+}
+
+.model-recs {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.model-card {
+  display: grid;
+  gap: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.95rem;
+  padding: 0.85rem 0.95rem;
+  background: var(--bg-soft);
+}
+
+.model-card.is-top {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+}
+
+.model-card-head,
+.model-card-meta,
+.model-card-actions {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.model-card-head {
+  justify-content: space-between;
+}
+
+.model-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.model-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.badge-fit-gpu_fast {
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+
+.badge-fit-hybrid {
+  background: color-mix(in srgb, var(--accent-2) 18%, transparent);
+  color: var(--accent-2);
+}
+
+.badge-fit-cpu_only {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.badge-fit-too_large {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+.badge-tools-excellent {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.badge-tools-good {
+  background: color-mix(in srgb, var(--accent-2) 16%, transparent);
+  color: var(--accent-2);
+}
+
+.badge-tools-basic {
+  background: var(--bg-elev);
+  color: var(--muted);
+}
+
 .stat-card {
   background: var(--bg-soft);
   border-radius: 0.85rem;
@@ -601,7 +721,8 @@ main {
   #view-studio.is-active,
   #view-workspace.is-active,
   .split,
-  .stat-grid {
+  .stat-grid,
+  .hardware-stats {
     grid-template-columns: 1fr;
     display: grid;
   }
