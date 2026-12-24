@@ -90,6 +90,9 @@ def test_run_mock_mode_returns_tool_trace(client: TestClient) -> None:
     assert payload["trace_id"]
     assert any(event["name"] == "list_tasks" for event in payload["tool_events"])
     assert "vendor" in payload["output"].lower() or "task" in payload["output"].lower()
+    assert payload["output"].strip()
+    assert payload["history"]
+    assert payload["history"][0]["role"] == "user"
 
     traces = client.get("/api/traces")
     assert traces.status_code == 200
@@ -102,6 +105,30 @@ def test_run_mock_mode_returns_tool_trace(client: TestClient) -> None:
     assert "start" in types
     assert "tool" in types
     assert "final" in types
+
+
+def test_run_accepts_multi_turn_history(client: TestClient) -> None:
+    first = client.post(
+        "/api/run",
+        json={"prompt": "List the current open tasks.", "mock": True, "history": []},
+    )
+    assert first.status_code == 200
+    history = first.json()["history"]
+    follow = client.post(
+        "/api/run",
+        json={
+            "prompt": "Which of those tasks is high priority?",
+            "mock": True,
+            "history": history,
+        },
+    )
+    assert follow.status_code == 200
+    payload = follow.json()
+    assert payload["status"] == "completed"
+    assert payload["output"].strip()
+    roles = [turn["role"] for turn in payload["history"]]
+    assert roles.count("user") >= 2
+    assert "assistant" in roles
 
 
 def test_workspace_tasks_can_be_added_and_completed(client: TestClient) -> None:
@@ -138,4 +165,6 @@ def test_index_serves_ui(client: TestClient) -> None:
     response = client.get("/")
     assert response.status_code == 200
     assert "Local LLM Agent" in response.text
+    assert "Update" in response.text
+    assert "New Chat" in response.text
     assert client.get("/static/app.js").status_code == 200
