@@ -414,7 +414,8 @@ async def _execute_run(
     if not prompt:
         raise ValueError("Prompt must not be empty.")
 
-    model: ChatModel = MockLLM() if payload.mock else LocalLLM(settings)
+    mock_delay = 0.45 if payload.mock and emit is not None else 0.0
+    model: ChatModel = MockLLM(step_delay=mock_delay) if payload.mock else LocalLLM(settings)
     trace_path = _unique_trace_path(settings.traces_dir)
     tracer = JsonlTracer(
         trace_path,

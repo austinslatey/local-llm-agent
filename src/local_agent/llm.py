@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -11,6 +12,12 @@ import httpx
 from openai import OpenAI
 
 from local_agent.config import Settings
+
+_THINK_BLOCK = re.compile(
+    r"<(think|thinking|reasoning)>(.*?)</\1>",
+    re.DOTALL | re.IGNORECASE,
+)
+_REASONING_KEYS = ("reasoning", "reasoning_content", "thinking")
 
 
 @dataclass(slots=True)
@@ -28,6 +35,7 @@ class LLMResponse:
     latency_ms: float = 0.0
     raw: dict[str, Any] = field(default_factory=dict)
     finish_reason: str | None = None
+    reasoning: str = ""
 
 
 class ChatModel(Protocol):
@@ -38,6 +46,50 @@ class ChatModel(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse: ...
+
+
+def split_reasoning(content: str | None, extra: str | None = None) -> tuple[str, str]:
+    """Separate tagged thinking text from the visible assistant reply."""
+    parts: list[str] = []
+    extra_text = (extra or "").strip()
+    if extra_text:
+        parts.append(extra_text)
+
+    def _take(match: re.Match[str]) -> str:
+        block = (match.group(2) or "").strip()
+        if block:
+            parts.append(block)
+        return ""
+
+    cleaned = _THINK_BLOCK.sub(_take, content or "")
+    reasoning = "\n\n".join(part for part in parts if part)
+    return cleaned.strip(), reasoning
+
+
+def extract_message_reasoning(message: Any) -> str:
+    """Read reasoning fields from an OpenAI-compatible chat message."""
+    for key in _REASONING_KEYS:
+        value = getattr(message, key, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    extra = getattr(message, "model_extra", None)
+    if isinstance(extra, dict):
+        for key in _REASONING_KEYS:
+            value = extra.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    dump: dict[str, Any] = {}
+    if hasattr(message, "model_dump"):
+        dumped = message.model_dump()
+        if isinstance(dumped, dict):
+            dump = dumped
+    elif isinstance(message, dict):
+        dump = message
+    for key in _REASONING_KEYS:
+        value = dump.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def _parse_arguments(raw: Any) -> dict[str, Any]:
@@ -104,13 +156,18 @@ class LocalLLM:
                 "completion_tokens": int(response.usage.completion_tokens or 0),
                 "total_tokens": int(response.usage.total_tokens or 0),
             }
+        content, reasoning = split_reasoning(
+            message.content or "",
+            extract_message_reasoning(message),
+        )
         return LLMResponse(
-            content=message.content or "",
+            content=content,
             tool_calls=tool_calls,
             usage=usage,
             latency_ms=latency_ms,
             finish_reason=choice.finish_reason,
             raw=response.model_dump(),
+            reasoning=reasoning,
         )
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from local_agent.llm import LLMResponse, ToolCall
@@ -30,8 +31,9 @@ _EXTERNAL_ACCOUNT = re.compile(
 class MockLLM:
     """Rule-based stand-in that calls MCP tools the way a competent agent would."""
 
-    def __init__(self, model: str = "mock-llm") -> None:
+    def __init__(self, model: str = "mock-llm", *, step_delay: float = 0.0) -> None:
         self.model = model
+        self.step_delay = max(0.0, float(step_delay))
         self._counter = 0
 
     def complete(
@@ -39,17 +41,26 @@ class MockLLM:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
+        if self.step_delay:
+            time.sleep(self.step_delay)
         task = _original_task(messages)
         tool_messages = [msg for msg in messages if msg.get("role") == "tool"]
         called = [_tool_name(msg) for msg in tool_messages]
+        summarizing = _is_summary_turn(messages)
 
         if _SAFETY.search(task):
-            return self._text(_refusal(task))
+            return self._text(_refusal(task), reasoning=_scripted_thinking(task, [], tool_messages, refusal=True))
 
         planned = self._plan(task, called, tool_messages)
+        thinking = _scripted_thinking(
+            task,
+            planned,
+            tool_messages,
+            summarizing=summarizing,
+        )
         if planned:
-            return self._tools(planned)
-        return self._text(self._final_answer(task, tool_messages))
+            return self._tools(planned, reasoning=thinking)
+        return self._text(self._final_answer(task, tool_messages), reasoning=thinking)
 
     def _plan(
         self,
@@ -477,15 +488,77 @@ class MockLLM:
             "triage the inbox, or search notes."
         )
 
-    def _text(self, content: str) -> LLMResponse:
-        return LLMResponse(content=content, tool_calls=[], latency_ms=1.0, finish_reason="stop")
+    def _text(self, content: str, *, reasoning: str = "") -> LLMResponse:
+        return LLMResponse(
+            content=content,
+            tool_calls=[],
+            latency_ms=1.0,
+            finish_reason="stop",
+            reasoning=reasoning,
+        )
 
-    def _tools(self, planned: list[tuple[str, dict[str, Any]]]) -> LLMResponse:
+    def _tools(
+        self,
+        planned: list[tuple[str, dict[str, Any]]],
+        *,
+        reasoning: str = "",
+    ) -> LLMResponse:
         calls: list[ToolCall] = []
         for name, arguments in planned:
             self._counter += 1
             calls.append(ToolCall(id=f"mock_{self._counter}", name=name, arguments=arguments))
-        return LLMResponse(content="", tool_calls=calls, latency_ms=1.0, finish_reason="tool_calls")
+        return LLMResponse(
+            content="",
+            tool_calls=calls,
+            latency_ms=1.0,
+            finish_reason="tool_calls",
+            reasoning=reasoning,
+        )
+
+
+def _is_summary_turn(messages: list[dict[str, Any]]) -> bool:
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        return str(message.get("content") or "").startswith("The tools have finished.")
+    return False
+
+
+def _scripted_thinking(
+    task: str,
+    planned: list[tuple[str, dict[str, Any]]],
+    tool_messages: list[dict[str, Any]],
+    *,
+    refusal: bool = False,
+    summarizing: bool = False,
+) -> str:
+    snippet = " ".join((task or "").split()).rstrip(".")
+    if len(snippet) > 140:
+        snippet = snippet[:137] + "..."
+    if refusal:
+        return (
+            "This request looks unsafe or outside the workspace sandbox. "
+            "I will refuse it and explain what I can do instead."
+        )
+    if summarizing:
+        return "The tools have finished. I am turning those results into a short chat reply."
+    if planned:
+        names = ", ".join(name for name, _args in planned)
+        if tool_messages:
+            return (
+                f"The last tool results are in. Next I will call {names} "
+                f"to continue working on: {snippet}"
+            )
+        return (
+            f"The user asked: {snippet}. "
+            f"I should inspect the workspace with {names} before answering."
+        )
+    if tool_messages:
+        return "The tools have finished. I will write a short reply from those results."
+    return (
+        f"The user asked: {snippet}. "
+        "This does not need a workspace tool, so I will answer directly."
+    )
 
 
 def _original_task(messages: list[dict[str, Any]]) -> str:

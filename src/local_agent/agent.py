@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from local_agent.llm import ChatModel, ToolCall
+from local_agent.llm import ChatModel, LLMResponse, ToolCall, split_reasoning
 from local_agent.prompts import load_system_prompt
 from local_agent.tool_parse import normalize_tool_calls
 
@@ -242,6 +242,37 @@ class Agent:
         self.progress = progress or (lambda _msg: None)
         self.tracer = tracer or NullTrace()
 
+    def _status(self, phase: str, message: str, *, step: int | str | None = None) -> None:
+        event: dict[str, Any] = {"type": "status", "phase": phase, "message": message}
+        if step is not None:
+            event["step"] = step
+        self.tracer.record(event)
+        self.progress(message)
+
+    def _record_thinking(self, reasoning: str, *, step: int | str) -> None:
+        text = (reasoning or "").strip()
+        if not text:
+            return
+        self.tracer.record({"type": "thinking", "step": step, "content": text})
+        preview = text if len(text) < 240 else text[:237] + "..."
+        self.progress(f"Thinking: {preview}")
+
+    def _complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        *,
+        step: int | str,
+        waiting_message: str,
+    ) -> LLMResponse:
+        self._status("waiting_model", waiting_message, step=step)
+        response = self.model.complete(messages, tools=tools)
+        content, reasoning = split_reasoning(response.content, response.reasoning)
+        response.content = content
+        response.reasoning = reasoning
+        self._record_thinking(reasoning, step=step)
+        return response
+
     async def run(
         self,
         task: str,
@@ -275,8 +306,12 @@ class Agent:
         try:
             for step in range(1, self.max_steps + 1):
                 steps = step
-                self.progress(f"Step {step}/{self.max_steps}: calling {self.model.model}")
-                response = self.model.complete(messages, tools=tools or None)
+                response = self._complete(
+                    messages,
+                    tools or None,
+                    step=step,
+                    waiting_message=f"Step {step}/{self.max_steps}: waiting on {self.model.model}",
+                )
                 _accumulate_usage(usage_total, response.usage)
                 tool_calls, fallback = normalize_tool_calls(response.tool_calls, response.content)
                 used_fallback = used_fallback or fallback
@@ -286,6 +321,7 @@ class Agent:
                         "type": "llm",
                         "step": step,
                         "content": response.content,
+                        "reasoning": response.reasoning,
                         "tool_calls": [
                             {"id": c.id, "name": c.name, "arguments": c.arguments} for c in tool_calls
                         ],
@@ -303,10 +339,12 @@ class Agent:
                     elif not output:
                         output = EMPTY_REPLY_FALLBACK
                     messages.append({"role": "assistant", "content": output})
-                    self.progress("Final answer ready")
+                    self._status("final_answer", "Final answer ready", step=step)
                     break
 
                 messages.append(_assistant_message(response.content, tool_calls))
+                names = ", ".join(call.name for call in tool_calls) or "tool"
+                self._status("tool_call", f"Calling {names}", step=step)
                 for call in tool_calls:
                     result_text = await self._execute_tool(call)
                     event = {
@@ -326,6 +364,8 @@ class Agent:
                             "content": result_text,
                         }
                     )
+                    preview = result_text if len(result_text) < 160 else result_text[:157] + "..."
+                    self._status("tool_result", f"{call.name} returned: {preview}", step=step)
             else:
                 status = "max_steps"
                 output = (
@@ -333,12 +373,12 @@ class Agent:
                     "Inspect the trace and retry with a narrower task or a higher --max-steps."
                 )
                 messages.append({"role": "assistant", "content": output})
-                self.progress(output)
+                self._status("max_steps", output, step=steps)
         except Exception as exc:  # noqa: BLE001 - convert unexpected failures into a result
             status = "error"
             output = f"Agent run failed: {exc}"
             self.tracer.record({"type": "error", "error": str(exc)})
-            self.progress(output)
+            self._status("error", output)
 
         latency_ms = (time.perf_counter() - started) * 1000
         result = AgentResult(
@@ -376,7 +416,7 @@ class Agent:
                 "arguments": call.arguments,
                 "message": f"Dry-run: skipped mutating tool {call.name}.",
             }
-            self.progress(f"Dry-run skipped {call.name}")
+            self._status("tool_call", f"Dry-run skipped {call.name}")
             return json.dumps(payload, ensure_ascii=False)
 
         if mutating and self.confirm is not None and not self.confirm(call):
@@ -385,10 +425,13 @@ class Agent:
                 "error": "user_rejected",
                 "message": f"User declined mutating tool {call.name}.",
             }
-            self.progress(f"User declined {call.name}")
+            self._status("tool_call", f"User declined {call.name}")
             return json.dumps(payload, ensure_ascii=False)
 
-        self.progress(f"Tool {call.name}({json.dumps(call.arguments, ensure_ascii=False)})")
+        self._status(
+            "tool_call",
+            f"Tool {call.name}({json.dumps(call.arguments, ensure_ascii=False)})",
+        )
         try:
             result = await self.runtime.call_tool(call.name, call.arguments)
         except Exception as exc:  # noqa: BLE001 - feed structured errors back to the model
@@ -412,16 +455,22 @@ class Agent:
         usage_total: dict[str, int],
     ) -> str:
         """Ask the model for a chat reply, then fall back to a synthesized summary."""
-        self.progress("Summarizing tool results")
+        self._status("summarizing", "Summarizing tool results", step="summary")
         messages.append({"role": "user", "content": SUMMARY_PROMPT})
         try:
-            response = self.model.complete(messages, tools=None)
+            response = self._complete(
+                messages,
+                None,
+                step="summary",
+                waiting_message=f"Waiting on {self.model.model} to summarize tool results",
+            )
             _accumulate_usage(usage_total, response.usage)
             self.tracer.record(
                 {
                     "type": "llm",
                     "step": "summary",
                     "content": response.content,
+                    "reasoning": response.reasoning,
                     "tool_calls": [],
                     "fallback_parser": False,
                     "latency_ms": round(response.latency_ms, 2),
