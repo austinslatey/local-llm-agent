@@ -1,0 +1,119 @@
+"""Web UI API, mock runs, and workspace sandbox tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from local_agent.config import load_settings
+from local_agent.web.app import create_app
+
+
+@pytest.fixture
+def client(sample_workspace: Path, tmp_path: Path) -> TestClient:
+    settings = load_settings(workspace=sample_workspace, runs_dir=tmp_path / "runs")
+    with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+def test_status_reports_provider_workspace_and_tools(client: TestClient, sample_workspace: Path) -> None:
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["provider"]
+    assert payload["workspace"] == str(sample_workspace.resolve())
+    assert "models" in payload
+    tool_names = {tool["name"] for tool in payload["tools"]}
+    assert "list_tasks" in tool_names
+    assert "triage_inbox" in tool_names
+
+
+def test_workspace_lists_files_and_tasks(client: TestClient) -> None:
+    response = client.get("/api/workspace")
+    assert response.status_code == 200
+    payload = response.json()
+    paths = {item["path"] for item in payload["files"]}
+    assert "notes/project-atlas.md" in paths
+    assert "inbox/2026-12-23-customer-bug.md" in paths
+    assert payload["tasks"]
+    assert any(task["id"] == "t1" for task in payload["tasks"])
+
+    file_response = client.get("/api/workspace/file", params={"path": "notes/project-atlas.md"})
+    assert file_response.status_code == 200
+    assert "API freeze" in file_response.json()["content"]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["../README.md", "..\\secrets.txt", "/etc/passwd", "notes/../../outside.md"],
+)
+def test_workspace_file_rejects_path_traversal(client: TestClient, bad_path: str) -> None:
+    response = client.get("/api/workspace/file", params={"path": bad_path})
+    assert response.status_code == 400
+    assert "sandbox" in response.json()["detail"].lower() or "outside" in response.json()["detail"].lower()
+
+
+def test_run_mock_mode_returns_tool_trace(client: TestClient) -> None:
+    response = client.post(
+        "/api/run",
+        json={"prompt": "List the current open tasks.", "mock": True},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "completed"
+    assert payload["mock"] is True
+    assert payload["trace_id"]
+    assert any(event["name"] == "list_tasks" for event in payload["tool_events"])
+    assert "vendor" in payload["output"].lower() or "task" in payload["output"].lower()
+
+    traces = client.get("/api/traces")
+    assert traces.status_code == 200
+    ids = [row["id"] for row in traces.json()["traces"]]
+    assert payload["trace_id"] in ids
+
+    detail = client.get(f"/api/traces/{payload['trace_id']}")
+    assert detail.status_code == 200
+    types = {event["type"] for event in detail.json()["events"]}
+    assert "start" in types
+    assert "tool" in types
+    assert "final" in types
+
+
+def test_workspace_tasks_can_be_added_and_completed(client: TestClient) -> None:
+    created = client.post(
+        "/api/workspace/tasks",
+        json={"title": "Record the UI demo", "priority": "high", "tags": ["demo"]},
+    )
+    assert created.status_code == 200
+    task_id = created.json()["task"]["id"]
+    done = client.post(f"/api/workspace/tasks/{task_id}/complete")
+    assert done.status_code == 200
+    assert done.json()["task"]["status"] == "done"
+
+
+def test_eval_run_mock_mode_writes_report(client: TestClient) -> None:
+    response = client.post("/api/evals/run", json={"mock": True, "limit": 2})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["summary"]["total"] == 2
+    assert payload["summary"]["passed"] == 2
+    assert "Eval failure analysis" in payload["report"]
+
+    listing = client.get("/api/evals")
+    assert listing.status_code == 200
+    assert listing.json()["runs"]
+    eval_id = payload["id"]
+    detail = client.get(f"/api/evals/{eval_id}")
+    assert detail.status_code == 200
+    assert detail.json()["cases"]
+    assert "Eval failure analysis" in detail.json()["report"]
+
+
+def test_index_serves_ui(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Local LLM Agent" in response.text
+    assert client.get("/static/app.js").status_code == 200
