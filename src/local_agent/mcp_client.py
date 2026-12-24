@@ -12,7 +12,7 @@ from typing import Any
 
 from mcp import Client, StdioServerParameters
 
-from local_agent.config import Settings, repo_root
+from local_agent.config import Settings, is_frozen, repo_root
 
 
 @dataclass(slots=True)
@@ -117,6 +117,13 @@ class MCPClientManager:
     def _builtin_params(self) -> StdioServerParameters:
         env = _child_env()
         env["LOCAL_AGENT_WORKSPACE"] = str(self.settings.workspace)
+        if is_frozen():
+            return StdioServerParameters(
+                command=sys.executable,
+                args=["--mcp-server"],
+                env=env,
+                cwd=str(self.settings.workspace),
+            )
         src = str(repo_root() / "src")
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = src if not existing else src + os.pathsep + existing

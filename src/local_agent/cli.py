@@ -241,6 +241,19 @@ def ui(
 
 
 @app.command()
+def desktop(
+    workspace: Path | None = typer.Option(None, "--workspace"),
+    provider: str | None = typer.Option(None, "--provider", help="ollama | lmstudio | custom"),
+    model: str | None = typer.Option(None, "--model"),
+    port: int = typer.Option(8765, "--port", help="Preferred localhost port for the UI server."),
+) -> None:
+    """Open the agent dashboard in a native desktop window."""
+    from local_agent.desktop import launch_from_cli
+
+    launch_from_cli(workspace=workspace, provider=provider, model=model, port=port)
+
+
+@app.command()
 def logs(
     limit: int = typer.Option(10, "--limit"),
 ) -> None:

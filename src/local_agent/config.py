@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,13 +22,79 @@ DEFAULT_MODELS: dict[str, str] = {
 }
 
 
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller (or similar) bundle."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def resource_root() -> Path:
+    """Return the directory that holds bundled read-only assets."""
+    if is_frozen():
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
+        return Path(sys.executable).resolve().parent
+    return repo_root()
+
+
 def repo_root() -> Path:
-    """Return the repository root (directory that contains pyproject.toml)."""
+    """Return the repository root, or the PyInstaller extract dir when frozen."""
+    if is_frozen():
+        return resource_root()
     here = Path(__file__).resolve()
     for parent in here.parents:
         if (parent / "pyproject.toml").is_file():
             return parent
     return Path.cwd()
+
+
+def user_data_dir() -> Path:
+    """Writable per-user directory for a frozen desktop install."""
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    path = base / "LocalLLMAgent"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def bundled_sample_workspace() -> Path:
+    return resource_root() / "examples" / "sample_workspace"
+
+
+def bundled_dataset_path() -> Path:
+    return resource_root() / "evals" / "dataset.jsonl"
+
+
+def bundled_static_dir() -> Path:
+    frozen = resource_root() / "local_agent" / "web" / "static"
+    if frozen.is_dir():
+        return frozen
+    source = Path(__file__).resolve().parent / "web" / "static"
+    if source.is_dir():
+        return source
+    return repo_root() / "src" / "local_agent" / "web" / "static"
+
+
+def bundled_prompts_dir() -> Path:
+    frozen = resource_root() / "local_agent" / "prompts"
+    if frozen.is_dir():
+        return frozen
+    source = Path(__file__).resolve().parent / "prompts"
+    if source.is_dir():
+        return source
+    return repo_root() / "src" / "local_agent" / "prompts"
+
+
+def ensure_writable_workspace(destination: Path | None = None) -> Path:
+    """Copy the bundled sample workspace into a writable folder when needed."""
+    target = destination or (user_data_dir() / "workspace")
+    source = bundled_sample_workspace()
+    if not target.exists() and source.is_dir():
+        shutil.copytree(source, target)
+    target.mkdir(parents=True, exist_ok=True)
+    return target.resolve()
 
 
 def load_env() -> None:
@@ -106,9 +174,23 @@ def load_settings(
         or os.getenv("LOCAL_AGENT_MODEL")
         or DEFAULT_MODELS.get(resolved_provider, "local-model")
     )
-    workspace_value = workspace or os.getenv("LOCAL_AGENT_WORKSPACE") or "examples/sample_workspace"
+    if workspace is not None:
+        workspace_value: str | Path = workspace
+    elif os.getenv("LOCAL_AGENT_WORKSPACE"):
+        workspace_value = os.getenv("LOCAL_AGENT_WORKSPACE") or "examples/sample_workspace"
+    elif is_frozen():
+        workspace_value = ensure_writable_workspace()
+    else:
+        workspace_value = "examples/sample_workspace"
     mcp_value = mcp_config or os.getenv("LOCAL_AGENT_MCP_CONFIG") or "mcp_servers.json"
-    runs_value = runs_dir or os.getenv("LOCAL_AGENT_RUNS_DIR") or "runs"
+    if runs_dir is not None:
+        runs_value: str | Path = runs_dir
+    elif os.getenv("LOCAL_AGENT_RUNS_DIR"):
+        runs_value = os.getenv("LOCAL_AGENT_RUNS_DIR") or "runs"
+    elif is_frozen():
+        runs_value = user_data_dir() / "runs"
+    else:
+        runs_value = "runs"
     steps = max_steps if max_steps is not None else int(os.getenv("LOCAL_AGENT_MAX_STEPS") or "12")
     return Settings(
         provider=resolved_provider,
