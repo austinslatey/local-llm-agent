@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import queue
 import re
+import sys
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -16,7 +18,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from local_agent.agent import Agent, AgentResult
+from local_agent import __version__
+from local_agent.agent import Agent, AgentResult, chat_history_from_messages
 from local_agent.config import Settings, bundled_static_dir, load_settings
 from local_agent.evals.runner import load_dataset, run_evals
 from local_agent.hardware import detect_hardware
@@ -41,6 +44,12 @@ from local_agent.tracing import (
     summarize_trace,
     timestamp_slug,
 )
+from local_agent.updater import (
+    check_for_update,
+    download_and_stage_update,
+    launch_windows_updater,
+    schedule_process_exit,
+)
 from local_agent.web.schemas import EvalRunRequest, RunRequest, TaskCreateRequest
 
 STATIC_DIR = bundled_static_dir()
@@ -56,7 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     base_settings.traces_dir.mkdir(parents=True, exist_ok=True)
     base_settings.evals_dir.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="Local LLM Agent", version="0.1.0")
+    app = FastAPI(title="Local LLM Agent", version=__version__)
     app.state.settings = base_settings
 
     @app.get("/")
@@ -96,6 +105,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "hint": probe.get("hint"),
             "tools": tools,
             "tools_error": tools_error,
+            "version": __version__,
+        }
+
+    @app.get("/api/update/check")
+    async def update_check() -> dict[str, Any]:
+        result = await asyncio.to_thread(check_for_update)
+        payload = result.to_dict()
+        payload["ok"] = result.error is None
+        return payload
+
+    @app.post("/api/update/apply")
+    async def update_apply() -> dict[str, Any]:
+        result = await asyncio.to_thread(check_for_update)
+        if result.error and not result.update_available:
+            return {
+                "ok": False,
+                "status": "error",
+                "error": result.error,
+                "current_version": result.current_version,
+            }
+        if not result.update_available:
+            return {
+                "ok": True,
+                "status": "up_to_date",
+                "current_version": result.current_version,
+                "latest_version": result.latest_version,
+            }
+        if not result.can_self_update:
+            return {
+                "ok": False,
+                "status": "manual",
+                "release_url": result.release_url,
+                "latest_version": result.latest_version,
+                "message": (
+                    "Self-update is available in the packaged Windows .exe; "
+                    "download from GitHub Releases or run git pull."
+                ),
+            }
+        if not result.download_url:
+            return {
+                "ok": False,
+                "status": "error",
+                "error": "The latest GitHub release is missing LocalLLMAgent.exe.",
+                "release_url": result.release_url,
+            }
+        try:
+            staged = await asyncio.to_thread(
+                download_and_stage_update,
+                result.download_url,
+                result.checksum_url,
+            )
+            launch_windows_updater(staged, Path(sys.executable), os.getpid())
+        except Exception as exc:  # noqa: BLE001 - surface updater failures to the UI
+            return {
+                "ok": False,
+                "status": "error",
+                "error": str(exc),
+                "release_url": result.release_url,
+            }
+        schedule_process_exit(0.8)
+        return {
+            "ok": True,
+            "status": "restarting",
+            "latest_version": result.latest_version,
         }
 
     @app.get("/api/hardware")
@@ -382,7 +455,7 @@ def _serialize_run(
     model_name: str,
 ) -> dict[str, Any]:
     trace_id = Path(result.trace_path).stem if result.trace_path else None
-    history = [message for message in result.messages if message.get("role") != "system"]
+    history = chat_history_from_messages(result.messages)
     return {
         "ok": result.status == "completed",
         "status": result.status,

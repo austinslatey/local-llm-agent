@@ -1,7 +1,7 @@
 const PRESETS = {
   triage:
     "Triage the inbox, create tasks for every action item, and write a daily brief to notes/daily-brief.md.",
-  tasks: "List the current open tasks.",
+  tasks: "List the high-priority open tasks.",
   search: "Search the notes for Atlas and summarize what you find.",
 };
 
@@ -12,6 +12,8 @@ const state = {
   evalCases: [],
   selectedFile: null,
   hardware: null,
+  update: null,
+  pendingTools: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -70,8 +72,8 @@ function renderConnection(status) {
   badge.textContent = status && status.provider === "lmstudio" ? "LM Studio offline" : "Ollama offline";
 }
 
-function fillModels(status) {
-  const select = $("model-select");
+function fillModelSelect(select, status) {
+  if (!select) return;
   const models = [...(status.models || [])];
   if (status.model && !models.includes(status.model)) {
     models.unshift(status.model);
@@ -79,6 +81,7 @@ function fillModels(status) {
   if ($("mock-toggle").checked && !models.includes("mock-llm")) {
     models.unshift("mock-llm");
   }
+  const previous = select.value;
   select.innerHTML = "";
   for (const name of models.length ? models : [status.model || "local-model"]) {
     const option = document.createElement("option");
@@ -86,7 +89,41 @@ function fillModels(status) {
     option.textContent = name;
     select.appendChild(option);
   }
-  select.value = $("mock-toggle").checked ? "mock-llm" : status.model;
+  const preferred = $("mock-toggle").checked ? "mock-llm" : previous || status.model;
+  if ([...select.options].some((option) => option.value === preferred)) {
+    select.value = preferred;
+  } else {
+    select.value = $("mock-toggle").checked ? "mock-llm" : status.model;
+  }
+}
+
+function fillModels(status) {
+  fillModelSelect($("model-select"), status);
+  fillModelSelect($("studio-model-select"), status);
+  if ($("studio-provider-select")) {
+    $("studio-provider-select").value = $("provider-select").value;
+  }
+}
+
+function syncProvider(fromStudio) {
+  if (fromStudio && $("studio-provider-select")) {
+    $("provider-select").value = $("studio-provider-select").value;
+  } else if ($("studio-provider-select")) {
+    $("studio-provider-select").value = $("provider-select").value;
+  }
+}
+
+function syncModel(fromStudio) {
+  const source = fromStudio ? $("studio-model-select") : $("model-select");
+  const target = fromStudio ? $("model-select") : $("studio-model-select");
+  if (!source || !target) return;
+  if (![...target.options].some((option) => option.value === source.value)) {
+    const option = document.createElement("option");
+    option.value = source.value;
+    option.textContent = source.value;
+    target.appendChild(option);
+  }
+  target.value = source.value;
 }
 
 function renderTools(tools) {
@@ -120,7 +157,11 @@ async function refreshStatus() {
     const status = await api(`/api/status?${params.toString()}`);
     state.status = status;
     $("provider-select").value = status.provider;
+    if ($("studio-provider-select")) $("studio-provider-select").value = status.provider;
     $("workspace-path").textContent = status.workspace;
+    if (status.version) {
+      $("app-version").textContent = `v${status.version}`;
+    }
     fillModels(status);
     renderTools(status.tools);
     renderConnection(status);
@@ -141,24 +182,67 @@ function escapeHtml(value) {
 
 function renderMarkdown(source) {
   const escaped = escapeHtml(source || "");
-  const withCode = escaped.replace(/```([\s\S]*?)```/g, (_, code) => `<pre>${code.trim()}</pre>`);
-  return withCode
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("### ")) return `<h3>${line.slice(4)}</h3>`;
-      if (line.startsWith("## ")) return `<h2>${line.slice(3)}</h2>`;
-      if (line.startsWith("# ")) return `<h1>${line.slice(2)}</h1>`;
-      if (line.startsWith("- ")) return `<li>${inlineMd(line.slice(2))}</li>`;
-      if (!line.trim()) return "";
-      return `<p>${inlineMd(line)}</p>`;
-    })
-    .join("");
+  const fences = [];
+  const withFences = escaped.replace(/```([\s\S]*?)```/g, (_, code) => {
+    fences.push(`<pre><code>${code.replace(/^\w*\n/, "").trim()}</code></pre>`);
+    return `\u0000FENCE${fences.length - 1}\u0000`;
+  });
+  const html = [];
+  let listType = null;
+  const closeList = () => {
+    if (listType) {
+      html.push(listType === "ol" ? "</ol>" : "</ul>");
+      listType = null;
+    }
+  };
+  for (const rawLine of withFences.split("\n")) {
+    const fenceMatch = rawLine.match(/^\u0000FENCE(\d+)\u0000$/);
+    if (fenceMatch) {
+      closeList();
+      html.push(fences[Number(fenceMatch[1])]);
+      continue;
+    }
+    const line = rawLine;
+    if (line.startsWith("### ")) {
+      closeList();
+      html.push(`<h3>${inlineMd(line.slice(4))}</h3>`);
+    } else if (line.startsWith("## ")) {
+      closeList();
+      html.push(`<h2>${inlineMd(line.slice(3))}</h2>`);
+    } else if (line.startsWith("# ")) {
+      closeList();
+      html.push(`<h1>${inlineMd(line.slice(2))}</h1>`);
+    } else if (/^\s*[-*] /.test(line)) {
+      if (listType !== "ul") {
+        closeList();
+        html.push("<ul>");
+        listType = "ul";
+      }
+      html.push(`<li>${inlineMd(line.replace(/^\s*[-*] /, ""))}</li>`);
+    } else if (/^\s*\d+\. /.test(line)) {
+      if (listType !== "ol") {
+        closeList();
+        html.push("<ol>");
+        listType = "ol";
+      }
+      html.push(`<li>${inlineMd(line.replace(/^\s*\d+\. /, ""))}</li>`);
+    } else if (!line.trim()) {
+      closeList();
+    } else {
+      closeList();
+      html.push(`<p>${inlineMd(line)}</p>`);
+    }
+  }
+  closeList();
+  return html.join("");
 }
 
 function inlineMd(text) {
   return text
     .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
 }
 
 function pretty(value) {
@@ -180,22 +264,84 @@ function conversationRoot() {
   return root;
 }
 
+function emptyChatMarkup() {
+  return `
+    <div class="empty-state chat-empty">
+      <p>Ask anything about your workspace. I can triage the inbox, manage tasks, and search notes.</p>
+      <div class="preset-row" id="chat-suggestions">
+        <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
+        <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
+        <button class="chip" data-preset="search" type="button">Search Project Docs</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindPresetChips(root = document) {
+  for (const chip of root.querySelectorAll("[data-preset]")) {
+    chip.addEventListener("click", () => {
+      $("prompt-input").value = PRESETS[chip.dataset.preset];
+      runAgent();
+    });
+  }
+}
+
+function scrollConversation() {
+  const root = $("conversation");
+  root.scrollTop = root.scrollHeight;
+}
+
 function appendUserBubble(prompt) {
   const root = conversationRoot();
   const bubble = document.createElement("article");
   bubble.className = "bubble user";
-  bubble.innerHTML = `<p class="role">You</p><div>${escapeHtml(prompt)}</div>`;
+  bubble.innerHTML = `<p class="role">You</p><div>${escapeHtml(prompt).replaceAll("\n", "<br>")}</div>`;
   root.appendChild(bubble);
+  scrollConversation();
+}
+
+function toolResultCount(event) {
+  try {
+    const parsed = typeof event.result === "string" ? JSON.parse(event.result) : event.result;
+    if (parsed && Array.isArray(parsed.tasks)) return `${parsed.tasks.length} items`;
+    if (parsed && Array.isArray(parsed.files)) return `${parsed.files.length} items`;
+    if (parsed && Array.isArray(parsed.items)) return `${parsed.items.length} items`;
+    if (parsed && Array.isArray(parsed.hits)) return `${parsed.hits.length} items`;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function appendPendingTools(toolCalls) {
+  const root = conversationRoot();
+  for (const call of toolCalls || []) {
+    const pill = document.createElement("article");
+    pill.className = "tool-pill is-running";
+    pill.dataset.toolName = call.name || "tool";
+    pill.innerHTML = `<span>⏳ Running ${escapeHtml(call.name || "tool")}…</span>`;
+    root.appendChild(pill);
+    state.pendingTools.push(pill);
+  }
+  scrollConversation();
 }
 
 function appendToolCard(event) {
   const root = conversationRoot();
+  const pendingIndex = state.pendingTools.findIndex(
+    (pill) => pill.dataset.toolName === (event.name || "tool")
+  );
+  if (pendingIndex >= 0) {
+    state.pendingTools[pendingIndex].remove();
+    state.pendingTools.splice(pendingIndex, 1);
+  }
   const card = document.createElement("article");
   card.className = "tool-card";
-  const latency = event.latency_ms != null ? `${Math.round(event.latency_ms)} ms` : `step ${event.step || "?"}`;
+  const count = toolResultCount(event);
+  const label = `✓ Used ${event.name || "unknown"}${count ? " · " + count : ""}`;
   card.innerHTML = `
-    <details open>
-      <summary>Tool · ${escapeHtml(event.name || "unknown")} · ${escapeHtml(latency)}</summary>
+    <details>
+      <summary>${escapeHtml(label)}</summary>
       <p class="role">Arguments</p>
       <pre>${escapeHtml(pretty(event.arguments || {}))}</pre>
       <p class="role">Result</p>
@@ -203,14 +349,20 @@ function appendToolCard(event) {
     </details>
   `;
   root.appendChild(card);
+  scrollConversation();
 }
 
 function appendAnswer(text, status) {
   const root = conversationRoot();
+  for (const pill of state.pendingTools) pill.remove();
+  state.pendingTools = [];
   const card = document.createElement("article");
-  card.className = "answer-card";
-  card.innerHTML = `<h3>Agent · ${escapeHtml(status || "completed")}</h3><div>${renderMarkdown(text || "")}</div>`;
+  card.className = "bubble assistant";
+  const reply = (text || "").trim() || "I finished that request. Ask a follow-up if you want more detail.";
+  const failed = status && status !== "completed";
+  card.innerHTML = `<p class="role">${failed ? "Agent · " + escapeHtml(status) : "Agent"}</p><div class="md">${renderMarkdown(reply)}</div>`;
   root.appendChild(card);
+  scrollConversation();
 }
 
 function updateRunMeta(result) {
@@ -247,6 +399,7 @@ async function runAgent() {
   $("run-indicator").textContent = "Running";
   $("meta-status").textContent = "Running";
   appendUserBubble(prompt);
+  $("prompt-input").value = "";
 
   const payload = {
     prompt,
@@ -265,6 +418,9 @@ async function runAgent() {
     }
     let finalResult = null;
     await readSse(response, (event) => {
+      if (event.type === "llm" && (event.tool_calls || []).length) {
+        appendPendingTools(event.tool_calls);
+      }
       if (event.type === "tool") appendToolCard(event);
       if (event.type === "run_complete") finalResult = event.result;
       if (event.type === "run_error") throw new Error(event.error || "Run failed");
@@ -274,7 +430,11 @@ async function runAgent() {
     }
     appendAnswer(finalResult.output, finalResult.status);
     updateRunMeta(finalResult);
-    state.history = finalResult.history || [];
+    state.history = [
+      ...state.history,
+      { role: "user", content: prompt },
+      { role: "assistant", content: finalResult.output || "" },
+    ];
     $("run-indicator").className = badgeClass(finalResult.status === "completed" ? "ok" : "bad");
     $("run-indicator").textContent = finalResult.status;
     await refreshWorkspace();
@@ -287,6 +447,80 @@ async function runAgent() {
   } finally {
     state.running = false;
     $("run-button").disabled = false;
+    $("prompt-input").focus();
+  }
+}
+
+function renderUpdateModal(payload) {
+  state.update = payload;
+  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.2";
+  const latest = payload.latest_version ? `v${String(payload.latest_version).replace(/^v/, "")}` : "—";
+  $("app-version").textContent = current;
+  $("update-current").textContent = current;
+  $("update-latest").textContent = latest;
+  $("update-notes").textContent = payload.release_notes || payload.error || "No release notes yet.";
+  $("update-badge").hidden = !payload.update_available;
+  $("update-button").classList.toggle("has-update", Boolean(payload.update_available));
+  const install = $("update-install");
+  const download = $("update-download");
+  install.hidden = true;
+  download.hidden = true;
+  if (payload.error && !payload.update_available) {
+    $("update-status").textContent = `Could not check for updates: ${payload.error}`;
+    return;
+  }
+  if (!payload.update_available) {
+    $("update-status").textContent = "You are on the latest version.";
+    return;
+  }
+  $("update-status").textContent = `Version ${latest} is available.`;
+  if (payload.release_url) download.href = payload.release_url;
+  if (payload.can_self_update) {
+    install.hidden = false;
+  } else {
+    download.hidden = false;
+  }
+}
+
+async function checkForUpdate({ open = false } = {}) {
+  if (open) $("update-modal").hidden = false;
+  $("update-status").textContent = "Checking GitHub Releases…";
+  try {
+    const payload = await api("/api/update/check");
+    renderUpdateModal(payload);
+  } catch (error) {
+    renderUpdateModal({
+      current_version: "0.1.2",
+      update_available: false,
+      error: error.message,
+    });
+  }
+}
+
+async function applyUpdate() {
+  $("update-install").disabled = true;
+  $("update-status").textContent = "Downloading and verifying the update…";
+  try {
+    const payload = await api("/api/update/apply", { method: "POST", body: "{}" });
+    if (payload.status === "restarting") {
+      $("update-status").textContent = "Update staged. Restarting…";
+      return;
+    }
+    if (payload.status === "up_to_date") {
+      $("update-status").textContent = "You are on the latest version.";
+      return;
+    }
+    if (payload.status === "manual") {
+      $("update-status").textContent = payload.message;
+      $("update-download").hidden = false;
+      if (payload.release_url) $("update-download").href = payload.release_url;
+      return;
+    }
+    $("update-status").textContent = payload.error || payload.message || "Update could not be applied.";
+  } catch (error) {
+    $("update-status").textContent = error.message;
+  } finally {
+    $("update-install").disabled = false;
   }
 }
 
@@ -626,6 +860,16 @@ function selectStudioModel(tag) {
     select.appendChild(option);
   }
   select.value = tag;
+  if ($("studio-model-select")) {
+    const studio = $("studio-model-select");
+    if (![...studio.options].some((option) => option.value === tag)) {
+      const option = document.createElement("option");
+      option.value = tag;
+      option.textContent = tag;
+      studio.appendChild(option);
+    }
+    studio.value = tag;
+  }
   $("mock-toggle").checked = false;
   renderConnection(state.status);
   switchTab("studio");
@@ -746,28 +990,52 @@ function bindEvents() {
     setTheme(next);
   });
   $("refresh-status").addEventListener("click", refreshStatus);
-  $("provider-select").addEventListener("change", refreshStatus);
+  $("provider-select").addEventListener("change", () => {
+    syncProvider(false);
+    refreshStatus();
+  });
+  $("model-select").addEventListener("change", () => syncModel(false));
+  $("studio-provider-select").addEventListener("change", () => {
+    syncProvider(true);
+    refreshStatus();
+  });
+  $("studio-model-select").addEventListener("change", () => syncModel(true));
   $("mock-toggle").addEventListener("change", () => {
     renderConnection(state.status);
     if (state.status) fillModels(state.status);
   });
-  $("run-button").addEventListener("click", runAgent);
+  $("chat-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    runAgent();
+  });
   $("prompt-input").addEventListener("keydown", (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") runAgent();
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      runAgent();
+    }
   });
   $("clear-chat").addEventListener("click", () => {
     state.history = [];
-    $("conversation").innerHTML =
-      '<div class="empty-state">Run a preset or write a prompt. Tool calls expand to show JSON arguments, results, and step latency.</div>';
+    state.pendingTools = [];
+    $("conversation").innerHTML = emptyChatMarkup();
+    bindPresetChips($("conversation"));
     $("run-indicator").className = badgeClass("muted");
     $("run-indicator").textContent = "Ready";
+    $("meta-status").textContent = "Idle";
+    $("meta-latency").textContent = "—";
+    $("meta-tokens").textContent = "—";
+    $("meta-trace").textContent = "—";
   });
-  for (const chip of document.querySelectorAll("[data-preset]")) {
-    chip.addEventListener("click", () => {
-      $("prompt-input").value = PRESETS[chip.dataset.preset];
-      $("prompt-input").focus();
-    });
-  }
+  bindPresetChips();
+  $("update-button").addEventListener("click", () => checkForUpdate({ open: true }));
+  $("update-close").addEventListener("click", () => {
+    $("update-modal").hidden = true;
+  });
+  $("update-modal").addEventListener("click", (event) => {
+    if (event.target === $("update-modal")) $("update-modal").hidden = true;
+  });
+  $("update-recheck").addEventListener("click", () => checkForUpdate({ open: true }));
+  $("update-install").addEventListener("click", applyUpdate);
   for (const tab of document.querySelectorAll(".tab")) {
     tab.addEventListener("click", () => switchTab(tab.dataset.tab));
   }
@@ -811,6 +1079,7 @@ async function boot() {
   bindEvents();
   await refreshStatus();
   await refreshWorkspace();
+  checkForUpdate();
 }
 
 boot();

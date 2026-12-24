@@ -36,6 +36,10 @@ html[data-theme="light"] {
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -248,10 +252,106 @@ main {
   margin-bottom: 0.85rem;
 }
 
+.stack textarea,
+.stack select {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.48rem 0.65rem;
+}
+
 .stack textarea {
   resize: vertical;
   min-height: 9rem;
   line-height: 1.45;
+}
+
+.studio-controls .stack {
+  margin: 0.75rem 0;
+}
+
+.studio-feed {
+  display: flex;
+  flex-direction: column;
+  min-height: 36rem;
+}
+
+.update-button {
+  position: relative;
+}
+
+.version-label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  margin-left: 0.25rem;
+}
+
+.update-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--accent);
+  display: inline-block;
+  margin-left: 0.2rem;
+}
+
+.update-dot[hidden] {
+  display: none;
+}
+
+.update-button.has-update {
+  border-color: var(--accent);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 8, 14, 0.62);
+  display: grid;
+  place-items: center;
+  z-index: 20;
+  padding: 1rem;
+}
+
+.modal-backdrop[hidden] {
+  display: none;
+}
+
+.modal-card {
+  width: min(36rem, 100%);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  padding: 1rem 1.1rem 1.15rem;
+  box-shadow: var(--shadow);
+}
+
+.update-notes {
+  max-height: 12rem;
+  margin: 0.4rem 0 0.9rem;
+}
+
+.chat-composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.6rem;
+  align-items: end;
+  margin-top: 0.85rem;
+}
+
+.chat-composer textarea {
+  width: 100%;
+  min-height: 3.2rem;
+  resize: vertical;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  padding: 0.7rem 0.8rem;
+  line-height: 1.45;
+}
+
+.chat-empty .preset-row {
+  margin-top: 0.8rem;
 }
 
 .toggle {
@@ -341,8 +441,11 @@ main {
 .conversation {
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
-  min-height: 32rem;
+  gap: 0.75rem;
+  min-height: 24rem;
+  max-height: calc(100vh - 18rem);
+  overflow: auto;
+  padding-right: 0.2rem;
 }
 
 .empty-state {
@@ -352,7 +455,8 @@ main {
 
 .bubble,
 .tool-card,
-.answer-card {
+.answer-card,
+.tool-pill {
   border: 1px solid var(--line);
   border-radius: 0.95rem;
   padding: 0.8rem 0.9rem;
@@ -360,7 +464,15 @@ main {
 }
 
 .bubble.user {
+  align-self: flex-end;
+  max-width: min(42rem, 92%);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
+}
+
+.bubble.assistant {
+  align-self: flex-start;
+  max-width: min(46rem, 96%);
 }
 
 .bubble .role,
@@ -372,12 +484,54 @@ main {
   margin: 0 0 0.4rem;
 }
 
+.bubble .md h1,
+.bubble .md h2,
+.bubble .md h3,
+.preview-body h1,
+.preview-body h2,
+.preview-body h3 {
+  margin: 0.4rem 0;
+}
+
+.bubble .md p,
+.bubble .md ul,
+.bubble .md ol {
+  margin: 0.35rem 0;
+}
+
+.bubble .md a {
+  color: var(--accent-2);
+}
+
+.tool-pill,
+.tool-card {
+  align-self: flex-start;
+  max-width: min(46rem, 96%);
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  background: var(--bg-elev);
+}
+
+.tool-card {
+  border-radius: 0.85rem;
+}
+
+.tool-pill.is-running {
+  color: var(--warn);
+  font-size: 0.8rem;
+}
+
 .tool-card summary {
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 650;
   letter-spacing: 0.01em;
   color: var(--text);
-  margin: 0 0 0.4rem;
+  margin: 0;
+  cursor: pointer;
+}
+
+.tool-card details[open] {
+  padding-bottom: 0.35rem;
 }
 
 .tool-card details {
@@ -725,6 +879,10 @@ main {
   .hardware-stats {
     grid-template-columns: 1fr;
     display: grid;
+  }
+
+  #view-studio.is-active .studio-feed {
+    order: -1;
   }
 
   .topbar {
