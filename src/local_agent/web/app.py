@@ -191,14 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_eval_runs(limit: int = Query(EVAL_LIST_LIMIT, ge=1, le=200)) -> dict[str, Any]:
         evals_dir = app.state.settings.evals_dir
         runs = [_eval_summary(path) for path in latest_files(evals_dir, "*.jsonl", limit=limit)]
-        tags = sorted(
-            {
-                tag
-                for case in load_dataset()
-                for tag in [*(case.get("tags") or []), case.get("category")]
-                if tag
-            }
-        )
+        tags = sorted({tag for case in load_dataset() for tag in (case.get("tags") or []) if tag})
         return {"ok": True, "runs": runs, "tags": tags}
 
     @app.get("/api/evals/{eval_id}")
