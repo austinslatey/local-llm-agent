@@ -186,7 +186,7 @@ The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest
 
 Five views cover the portfolio demo:
 
-1. **Agent Studio** — multi-turn chatbot with Markdown replies, collapsed tool-call pills, dry-run and mock-mode toggles.
+1. **Agent Studio** — multi-turn chatbot with Markdown replies, a thinking/status panel while a run is in progress, copy buttons for the prompt, thinking text, and model output, collapsed tool-call pills, dry-run and mock-mode toggles.
 2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
 3. **Traces** — past JSONL runs with a step-by-step timeline.
 4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
@@ -198,7 +198,7 @@ Mock mode lets you record the UI even when a local model is not running:
 local-agent ui --no-browser --workspace examples/sample_workspace
 ```
 
-Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. The packaged Windows app also has an **Update** button that checks GitHub Releases and can install a newer `LocalLLMAgent.exe`.
+Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. While the run is in progress, Agent Studio shows the mock model's scripted thinking plus the current step (waiting on the model, tool calls, and tool results). Use **Copy prompt**, **Copy thinking**, and **Copy output** to grab those texts for debugging. The packaged Windows app also has an **Update** button that checks GitHub Releases and can install a newer `LocalLLMAgent.exe`.
 
 ## MCP server and extra tools
 

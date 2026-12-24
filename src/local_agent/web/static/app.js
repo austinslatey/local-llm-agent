@@ -14,6 +14,7 @@ const state = {
   hardware: null,
   update: null,
   pendingTools: [],
+  thinkingCard: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -291,13 +292,97 @@ function scrollConversation() {
   root.scrollTop = root.scrollHeight;
 }
 
+function bubbleHead(role, copyLabel, getText) {
+  const head = document.createElement("div");
+  head.className = "bubble-head";
+  const label = document.createElement("p");
+  label.className = "role";
+  label.textContent = role;
+  const button = document.createElement("button");
+  button.className = "btn btn-ghost copy-chat";
+  button.type = "button";
+  button.textContent = copyLabel;
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    copyText(getText(), event.currentTarget);
+  });
+  head.append(label, button);
+  return head;
+}
+
+function thinkingCopyText(card) {
+  const step = (card.querySelector(".thinking-step")?.textContent || "").trim();
+  const block = card.querySelector(".thinking-text");
+  const thinking = block && !block.hidden ? block.textContent.trim() : "";
+  return [step, thinking].filter(Boolean).join("\n\n");
+}
+
 function appendUserBubble(prompt) {
   const root = conversationRoot();
   const bubble = document.createElement("article");
   bubble.className = "bubble user";
-  bubble.innerHTML = `<p class="role">You</p><div>${escapeHtml(prompt).replaceAll("\n", "<br>")}</div>`;
+  bubble.dataset.copyText = prompt;
+  bubble.appendChild(bubbleHead("You", "Copy prompt", () => bubble.dataset.copyText || ""));
+  const body = document.createElement("div");
+  body.innerHTML = escapeHtml(prompt).replaceAll("\n", "<br>");
+  bubble.appendChild(body);
   root.appendChild(bubble);
   scrollConversation();
+}
+
+function appendThinkingCard() {
+  const root = conversationRoot();
+  const card = document.createElement("article");
+  card.className = "thinking-card is-running";
+  card.appendChild(bubbleHead("Thinking", "Copy thinking", () => thinkingCopyText(card)));
+  const step = document.createElement("p");
+  step.className = "thinking-step";
+  step.textContent = "Waiting on the model…";
+  const text = document.createElement("pre");
+  text.className = "thinking-text";
+  text.hidden = true;
+  card.append(step, text);
+  root.appendChild(card);
+  state.thinkingCard = card;
+  scrollConversation();
+}
+
+function updateThinkingStep(message) {
+  const text = (message || "").trim();
+  if (!text) return;
+  $("meta-status").textContent = text;
+  const card = state.thinkingCard;
+  if (!card) return;
+  const step = card.querySelector(".thinking-step");
+  if (step) step.textContent = text;
+}
+
+function appendThinkingText(content) {
+  const text = (content || "").trim();
+  const card = state.thinkingCard;
+  if (!text || !card) return;
+  const block = card.querySelector(".thinking-text");
+  if (!block) return;
+  const previous = block.hidden ? "" : block.textContent.trim();
+  block.hidden = false;
+  block.textContent = previous ? `${previous}\n\n${text}` : text;
+  scrollConversation();
+}
+
+function finishThinkingCard(status) {
+  const card = state.thinkingCard;
+  if (!card) return;
+  card.classList.remove("is-running");
+  const step = card.querySelector(".thinking-step");
+  if (!step) return;
+  if (status && status !== "completed") {
+    step.textContent = `Run ${status}`;
+    return;
+  }
+  if (!step.textContent || step.textContent === "Waiting on the model…") {
+    step.textContent = "Run finished";
+  }
 }
 
 function toolResultCount(event) {
@@ -360,7 +445,14 @@ function appendAnswer(text, status) {
   card.className = "bubble assistant";
   const reply = (text || "").trim() || "I finished that request. Ask a follow-up if you want more detail.";
   const failed = status && status !== "completed";
-  card.innerHTML = `<p class="role">${failed ? "Agent · " + escapeHtml(status) : "Agent"}</p><div class="md">${renderMarkdown(reply)}</div>`;
+  card.dataset.copyText = reply;
+  card.appendChild(
+    bubbleHead(failed ? "Agent · " + status : "Agent", "Copy output", () => card.dataset.copyText || "")
+  );
+  const body = document.createElement("div");
+  body.className = "md";
+  body.innerHTML = renderMarkdown(reply);
+  card.appendChild(body);
   root.appendChild(card);
   scrollConversation();
 }
@@ -399,6 +491,7 @@ async function runAgent() {
   $("run-indicator").textContent = "Running";
   $("meta-status").textContent = "Running";
   appendUserBubble(prompt);
+  appendThinkingCard();
   $("prompt-input").value = "";
 
   const payload = {
@@ -418,16 +511,22 @@ async function runAgent() {
     }
     let finalResult = null;
     await readSse(response, (event) => {
+      if (event.type === "status") updateThinkingStep(event.message);
+      if (event.type === "thinking") appendThinkingText(event.content);
       if (event.type === "llm" && (event.tool_calls || []).length) {
         appendPendingTools(event.tool_calls);
       }
-      if (event.type === "tool") appendToolCard(event);
+      if (event.type === "tool") {
+        updateThinkingStep(`Got result from ${event.name || "tool"}`);
+        appendToolCard(event);
+      }
       if (event.type === "run_complete") finalResult = event.result;
       if (event.type === "run_error") throw new Error(event.error || "Run failed");
     });
     if (!finalResult) {
       throw new Error("The agent stream ended before a final result arrived.");
     }
+    finishThinkingCard(finalResult.status);
     appendAnswer(finalResult.output, finalResult.status);
     updateRunMeta(finalResult);
     state.history = [
@@ -440,6 +539,7 @@ async function runAgent() {
     await refreshWorkspace();
     await refreshTraces();
   } catch (error) {
+    finishThinkingCard("error");
     appendAnswer(error.message, "error");
     $("run-indicator").className = badgeClass("bad");
     $("run-indicator").textContent = "Error";
@@ -668,9 +768,27 @@ function renderTraceEvent(event) {
   }
   if (type === "llm") {
     const calls = (event.tool_calls || []).map((call) => call.name).join(", ") || "final answer";
+    const thinking = event.reasoning
+      ? `<p class="role">Thinking</p><pre>${escapeHtml(event.reasoning)}</pre>`
+      : "";
     item.innerHTML = `
       <strong>LLM · step ${escapeHtml(String(event.step || "?"))} · ${escapeHtml(calls)}</strong>
+      ${thinking}
       <pre>${escapeHtml(event.content || pretty(event.tool_calls || []))}</pre>
+    `;
+    return item;
+  }
+  if (type === "thinking") {
+    item.innerHTML = `
+      <strong>Thinking · step ${escapeHtml(String(event.step || "?"))}</strong>
+      <pre>${escapeHtml(event.content || "")}</pre>
+    `;
+    return item;
+  }
+  if (type === "status") {
+    item.innerHTML = `
+      <strong>Status · ${escapeHtml(event.phase || "update")}</strong>
+      <pre>${escapeHtml(event.message || "")}</pre>
     `;
     return item;
   }
@@ -835,17 +953,28 @@ function primaryGpu(hardware) {
 
 async function copyText(value, button) {
   const text = String(value || "");
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
-    if (button) {
-      const previous = button.textContent;
-      button.textContent = "Copied";
-      setTimeout(() => {
-        button.textContent = previous;
-      }, 1200);
-    }
+    copied = true;
   } catch (error) {
-    console.error(error);
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    copied = document.execCommand("copy");
+    area.remove();
+    if (!copied) console.error(error);
+  }
+  if (button && copied) {
+    const previous = button.textContent;
+    button.textContent = "Copied";
+    setTimeout(() => {
+      button.textContent = previous;
+    }, 1200);
   }
 }
 
@@ -1017,6 +1146,7 @@ function bindEvents() {
   $("clear-chat").addEventListener("click", () => {
     state.history = [];
     state.pendingTools = [];
+    state.thinkingCard = null;
     $("conversation").innerHTML = emptyChatMarkup();
     bindPresetChips($("conversation"));
     $("run-indicator").className = badgeClass("muted");

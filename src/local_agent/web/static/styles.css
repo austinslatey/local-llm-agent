@@ -456,7 +456,8 @@ main {
 .bubble,
 .tool-card,
 .answer-card,
-.tool-pill {
+.tool-pill,
+.thinking-card {
   border: 1px solid var(--line);
   border-radius: 0.95rem;
   padding: 0.8rem 0.9rem;
@@ -476,12 +477,59 @@ main {
 }
 
 .bubble .role,
-.answer-card h3 {
+.answer-card h3,
+.thinking-card .role {
   font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
   margin: 0 0 0.4rem;
+}
+
+.bubble-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+
+.bubble-head .role {
+  margin: 0;
+}
+
+.copy-chat {
+  padding: 0.18rem 0.55rem;
+  font-size: 0.72rem;
+}
+
+.thinking-card {
+  align-self: flex-start;
+  max-width: min(46rem, 96%);
+  border-color: color-mix(in srgb, var(--accent-2) 35%, var(--line));
+}
+
+.thinking-card.is-running {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+
+.thinking-step {
+  margin: 0;
+  color: var(--warn);
+  font-size: 0.86rem;
+}
+
+.thinking-card:not(.is-running) .thinking-step {
+  color: var(--muted);
+}
+
+.thinking-text {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0.55rem 0 0;
+  color: var(--text);
 }
 
 .bubble .md h1,

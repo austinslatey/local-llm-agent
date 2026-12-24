@@ -181,4 +181,6 @@ def test_index_serves_ui(client: TestClient) -> None:
     assert "Local LLM Agent" in response.text
     assert "Update" in response.text
     assert "New Chat" in response.text
+    assert "thinking" in response.text.lower()
+    assert "Copy prompt" in client.get("/static/app.js").text
     assert client.get("/static/app.js").status_code == 200
