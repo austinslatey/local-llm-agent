@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import socket
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import webbrowser
@@ -32,6 +34,9 @@ WINDOW_WIDTH = 1320
 WINDOW_HEIGHT = 860
 WINDOW_MIN_SIZE = (960, 640)
 STATUS_TIMEOUT_SECONDS = 20.0
+HEALTH_PATH = "/api/health"
+STATUS_PATH = "/api/status"
+SMOKE_TEST_TIMEOUT_SECONDS = 15.0
 
 
 def resolve_static_dir() -> Path:
@@ -81,20 +86,44 @@ def select_port(host: str = DEFAULT_HOST, preferred: int = DEFAULT_PORT) -> int:
         return int(sock.getsockname()[1])
 
 
-def wait_until_ready(url: str, *, timeout: float = STATUS_TIMEOUT_SECONDS) -> None:
-    """Block until GET {url}/api/status succeeds or timeout expires."""
+def localhost_opener() -> urllib.request.OpenerDirector:
+    """Open localhost URLs without honoring HTTP(S)_PROXY or system proxies."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _raise_if_server_failed(
+    thread: threading.Thread | None,
+    server_error: list[BaseException] | None,
+) -> None:
+    if server_error:
+        raise server_error[0]
+    if thread is not None and not thread.is_alive():
+        raise RuntimeError("UI server thread exited before becoming ready")
+
+
+def wait_until_ready(
+    url: str,
+    *,
+    timeout: float = STATUS_TIMEOUT_SECONDS,
+    thread: threading.Thread | None = None,
+    server_error: list[BaseException] | None = None,
+) -> None:
+    """Block until GET {url}/api/health succeeds or timeout expires."""
     deadline = time.monotonic() + timeout
-    status_url = url.rstrip("/") + "/api/status"
+    health_url = url.rstrip("/") + HEALTH_PATH
+    opener = localhost_opener()
     last_error: Exception | None = None
     while time.monotonic() < deadline:
+        _raise_if_server_failed(thread, server_error)
         try:
-            with urllib.request.urlopen(status_url, timeout=1.5) as response:
+            with opener.open(health_url, timeout=1.5) as response:
                 if 200 <= response.status < 300:
                     return
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_error = exc
         time.sleep(0.1)
-    raise TimeoutError(f"Timed out waiting for {status_url}: {last_error}")
+    _raise_if_server_failed(thread, server_error)
+    raise TimeoutError(f"Timed out waiting for {health_url}: {last_error}")
 
 
 def start_ui_server(
@@ -103,7 +132,7 @@ def start_ui_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> tuple[threading.Thread, Any, int, str]:
-    """Start Uvicorn in a daemon thread and wait until /api/status responds."""
+    """Start Uvicorn in a daemon thread and wait until /api/health responds."""
     import uvicorn
 
     from local_agent.web.app import create_app
@@ -118,10 +147,65 @@ def start_ui_server(
         access_log=False,
     )
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name="local-agent-ui", daemon=True)
+    server_error: list[BaseException] = []
+
+    def run_server() -> None:
+        try:
+            server.run()
+        except BaseException as exc:  # noqa: BLE001 - capture crashes for wait_until_ready
+            server_error.append(exc)
+
+    thread = threading.Thread(target=run_server, name="local-agent-ui", daemon=True)
     thread.start()
-    wait_until_ready(url)
+    wait_until_ready(url, thread=thread, server_error=server_error)
     return thread, server, chosen, url
+
+
+def stop_ui_server(thread: threading.Thread, server: Any, *, timeout: float = 5.0) -> None:
+    """Ask the Uvicorn thread to exit and wait briefly for it to finish."""
+    server.should_exit = True
+    thread.join(timeout=timeout)
+
+
+def _read_json(url: str, *, timeout: float) -> dict[str, Any]:
+    opener = localhost_opener()
+    with opener.open(url, timeout=timeout) as response:
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"{url} returned HTTP {response.status}")
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{url} did not return a JSON object")
+    return payload
+
+
+def smoke_test_ui_server(
+    settings: Settings | None = None,
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+) -> None:
+    """Start the UI server, verify health/status JSON, then stop it."""
+    runtime = settings or load_settings()
+    thread, server, _chosen, url = start_ui_server(runtime, host=host, port=port)
+    try:
+        health = _read_json(url.rstrip("/") + HEALTH_PATH, timeout=SMOKE_TEST_TIMEOUT_SECONDS)
+        if health.get("ok") is not True:
+            raise RuntimeError(f"/api/health returned unexpected payload: {health}")
+        status = _read_json(url.rstrip("/") + STATUS_PATH, timeout=SMOKE_TEST_TIMEOUT_SECONDS)
+        if status.get("ok") is not True:
+            raise RuntimeError(f"/api/status returned unexpected payload: {status}")
+    finally:
+        stop_ui_server(thread, server)
+
+
+def run_smoke_test() -> int:
+    """CLI helper: run the UI smoke test and return a process exit code."""
+    try:
+        smoke_test_ui_server()
+    except Exception:  # noqa: BLE001 - smoke tests must surface any startup failure
+        traceback.print_exc()
+        return 1
+    return 0
 
 
 def pywebview_available() -> bool:

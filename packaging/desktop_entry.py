@@ -5,16 +5,20 @@ from __future__ import annotations
 import multiprocessing
 import os
 import sys
+from pathlib import Path
 
 
-def _ensure_stdio() -> None:
+def _ensure_stdio(*, log_name: str | None = None) -> None:
     """Windowed PyInstaller builds set stdio to None; keep GUI startup from crashing."""
+    log_file = None
+    if log_name and (sys.stdout is None or sys.stderr is None):
+        log_file = open(Path.cwd() / log_name, "w", encoding="utf-8")  # noqa: SIM115
     if sys.stdin is None:
         sys.stdin = open(os.devnull, encoding="utf-8")  # noqa: SIM115
     if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        sys.stdout = log_file or open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        sys.stderr = log_file or open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 
 def main() -> None:
@@ -24,6 +28,11 @@ def main() -> None:
 
         run_mcp_server()
         return
+    if len(sys.argv) > 1 and sys.argv[1] in {"--smoke-test", "smoke-test"}:
+        _ensure_stdio(log_name="LocalLLMAgent-smoke-test.log")
+        from local_agent.desktop import run_smoke_test
+
+        raise SystemExit(run_smoke_test())
     _ensure_stdio()
     from local_agent.desktop import launch_desktop
 
