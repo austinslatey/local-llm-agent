@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+import webbrowser
 from pathlib import Path
 
 import typer
@@ -205,6 +207,37 @@ def eval_cmd(
     console.print(f"Report: {payload['report_path']}")
     if summary["failed"]:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def ui(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address. Defaults to localhost only."),
+    port: int = typer.Option(8765, "--port", help="Port for the local web UI."),
+    workspace: Path | None = typer.Option(None, "--workspace"),
+    provider: str | None = typer.Option(None, "--provider", help="ollama | lmstudio | custom"),
+    model: str | None = typer.Option(None, "--model"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Print the URL without opening a browser."),
+) -> None:
+    """Launch the local web UI for Agent Studio, workspace, traces, and evals."""
+    try:
+        import uvicorn
+    except ImportError as exc:
+        console.print("[red]uvicorn is required for the web UI.[/red] Install with: pip install -e .")
+        raise typer.Exit(code=1) from exc
+
+    from local_agent.web.app import create_app
+
+    settings = _settings(provider, model, None, workspace, None, None)
+    browse_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    url = f"http://{browse_host}:{port}"
+    console.print(f"Local LLM Agent UI: [bold]{url}[/bold]")
+    console.print(f"Workspace: {settings.workspace}")
+    console.print(f"Provider: {settings.provider} · model: {settings.model}")
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        console.print("[yellow]Warning:[/yellow] binding beyond localhost exposes the UI on the network.")
+    if not no_browser:
+        threading.Timer(0.7, lambda: webbrowser.open(url)).start()
+    uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
 
 
 @app.command()
