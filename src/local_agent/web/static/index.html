@@ -49,6 +49,7 @@
       <button class="tab" data-tab="workspace" type="button">Workspace &amp; Tasks</button>
       <button class="tab" data-tab="traces" type="button">Traces</button>
       <button class="tab" data-tab="evals" type="button">Evals Dashboard</button>
+      <button class="tab" data-tab="hardware" type="button">Hardware &amp; Models</button>
     </nav>
 
     <main>
@@ -252,6 +253,76 @@
               </thead>
               <tbody></tbody>
             </table>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-hardware" class="view">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>This machine</h2>
+              <p class="lede" id="hardware-summary">Detecting CPU, RAM, GPU, and free disk…</p>
+            </div>
+            <button id="refresh-hardware" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <div class="stat-grid hardware-stats" id="hardware-stats">
+            <article class="stat-card">
+              <span>GPU &amp; VRAM</span>
+              <strong id="hw-gpu">—</strong>
+            </article>
+            <article class="stat-card">
+              <span>System RAM</span>
+              <strong id="hw-ram">—</strong>
+            </article>
+            <article class="stat-card">
+              <span>CPU</span>
+              <strong id="hw-cpu">—</strong>
+            </article>
+            <article class="stat-card">
+              <span>Free Disk</span>
+              <strong id="hw-disk">—</strong>
+            </article>
+            <article class="stat-card">
+              <span>Compute Mode</span>
+              <strong id="hw-backend">—</strong>
+            </article>
+          </div>
+          <p class="lede-inline" id="hardware-tier"></p>
+        </section>
+
+        <section class="panel top-pick-banner" id="top-pick-banner" hidden>
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow-label">Top Pick for Your Machine</p>
+              <h2 id="top-pick-name">—</h2>
+            </div>
+            <span id="top-pick-fit" class="badge badge-ok">GPU Fast</span>
+          </div>
+          <p id="top-pick-reason" class="lede"></p>
+          <div class="action-row">
+            <code id="top-pick-pull">ollama pull …</code>
+            <button id="copy-top-pick" class="btn btn-ghost" type="button">Copy pull command</button>
+            <button id="use-top-pick" class="btn btn-primary" type="button">Use in Studio</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Recommended models</h2>
+            <div class="hardware-filters">
+              <input id="model-filter" type="search" placeholder="Filter models…" />
+              <select id="fit-filter">
+                <option value="">All fits</option>
+                <option value="gpu_fast">GPU Fast</option>
+                <option value="hybrid">Hybrid</option>
+                <option value="cpu_only">CPU Only</option>
+                <option value="too_large">Too Large</option>
+              </select>
+            </div>
+          </div>
+          <div id="model-recs" class="model-recs">
+            <div class="empty-state">Recommendations appear after hardware detection.</div>
           </div>
         </section>
       </section>

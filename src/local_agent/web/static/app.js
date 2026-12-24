@@ -11,6 +11,7 @@ const state = {
   running: false,
   evalCases: [],
   selectedFile: null,
+  hardware: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -569,6 +570,163 @@ async function runEvals(mock) {
   }
 }
 
+function fitBadgeClass(fit) {
+  return `badge badge-fit-${fit || "cpu_only"}`;
+}
+
+function toolBadgeClass(rating) {
+  return `badge badge-tools-${rating || "basic"}`;
+}
+
+function fitShortLabel(fit) {
+  return (
+    {
+      gpu_fast: "GPU Fast",
+      hybrid: "Hybrid",
+      cpu_only: "CPU Only",
+      too_large: "Too Large",
+    }[fit] || fit || "Unknown"
+  );
+}
+
+function formatGb(value, digits = 1) {
+  return value == null || Number.isNaN(Number(value)) ? "—" : `${Number(value).toFixed(digits)} GB`;
+}
+
+function primaryGpu(hardware) {
+  const gpus = (hardware && hardware.gpus) || [];
+  if (!gpus.length) return null;
+  return [...gpus].sort((a, b) => (b.vram_total_gb || 0) - (a.vram_total_gb || 0))[0];
+}
+
+async function copyText(value, button) {
+  const text = String(value || "");
+  try {
+    await navigator.clipboard.writeText(text);
+    if (button) {
+      const previous = button.textContent;
+      button.textContent = "Copied";
+      setTimeout(() => {
+        button.textContent = previous;
+      }, 1200);
+    }
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function selectStudioModel(tag) {
+  if (!tag) return;
+  const select = $("model-select");
+  const exists = [...select.options].some((option) => option.value === tag);
+  if (!exists) {
+    const option = document.createElement("option");
+    option.value = tag;
+    option.textContent = tag;
+    select.appendChild(option);
+  }
+  select.value = tag;
+  $("mock-toggle").checked = false;
+  renderConnection(state.status);
+  switchTab("studio");
+}
+
+function renderHardware(payload) {
+  state.hardware = payload;
+  const hardware = payload.hardware || {};
+  const gpu = primaryGpu(hardware);
+  $("hardware-summary").textContent = payload.summary || "Hardware detected.";
+  $("hardware-tier").textContent = payload.tier_label || "";
+  if (gpu) {
+    const vram = gpu.vram_total_gb != null ? formatGb(gpu.vram_total_gb) : "VRAM unknown";
+    $("hw-gpu").textContent = `${gpu.name} · ${vram}`;
+  } else {
+    $("hw-gpu").textContent = "No discrete GPU";
+  }
+  $("hw-ram").textContent = `${formatGb(hardware.ram_total_gb)} total · ${formatGb(hardware.ram_available_gb)} free`;
+  $("hw-cpu").textContent = hardware.cpu_name
+    ? `${hardware.cpu_name} · ${hardware.cpu_cores_logical || "?"} cores`
+    : "—";
+  $("hw-disk").textContent = formatGb(hardware.disk_free_gb);
+  $("hw-backend").textContent = (hardware.compute_backend || "cpu").toUpperCase();
+
+  const top = payload.top_pick;
+  const banner = $("top-pick-banner");
+  if (top) {
+    banner.hidden = false;
+    $("top-pick-name").textContent = `${top.name} · ${top.ollama_tag}`;
+    $("top-pick-reason").textContent = top.reason || top.summary || "";
+    $("top-pick-pull").textContent = top.pull_command || `ollama pull ${top.ollama_tag}`;
+    $("top-pick-fit").className = fitBadgeClass(top.fit);
+    $("top-pick-fit").textContent = fitShortLabel(top.fit);
+    $("use-top-pick").dataset.tag = top.ollama_tag;
+    $("copy-top-pick").dataset.command = top.pull_command || `ollama pull ${top.ollama_tag}`;
+  } else {
+    banner.hidden = true;
+  }
+  renderModelRecs();
+}
+
+function renderModelRecs() {
+  const root = $("model-recs");
+  const payload = state.hardware;
+  const rows = (payload && payload.recommendations) || [];
+  const needle = ($("model-filter").value || "").trim().toLowerCase();
+  const fitFilter = $("fit-filter").value;
+  root.innerHTML = "";
+  const visible = rows.filter((row) => {
+    if (fitFilter && row.fit !== fitFilter) return false;
+    const haystack = `${row.name} ${row.ollama_tag} ${row.category} ${row.summary} ${row.tool_calling}`.toLowerCase();
+    return !needle || haystack.includes(needle);
+  });
+  if (!visible.length) {
+    root.innerHTML = '<div class="empty-state">No models match this filter.</div>';
+    return;
+  }
+  for (const row of visible) {
+    const card = document.createElement("article");
+    card.className = `model-card${row.recommended ? " is-top" : ""}`;
+    card.innerHTML = `
+      <div class="model-card-head">
+        <h3>${escapeHtml(row.name || row.ollama_tag || "Model")}</h3>
+        <div class="model-card-meta">
+          <span class="${fitBadgeClass(row.fit)}">${escapeHtml(fitShortLabel(row.fit))}</span>
+          <span class="${toolBadgeClass(row.tool_calling)}">${escapeHtml(row.tool_calling || "basic")} tools</span>
+          ${row.installed ? '<span class="badge badge-ok">Installed</span>' : ""}
+          ${row.recommended ? '<span class="badge badge-ok">Top pick</span>' : ""}
+        </div>
+      </div>
+      <p>${escapeHtml(row.summary || "")}</p>
+      <div class="model-card-meta">
+        <span class="badge badge-muted">${escapeHtml(row.category || "")}</span>
+        <span class="badge badge-muted">${escapeHtml(String(row.params_b))}B · ${escapeHtml(row.quantization || "Q4_K_M")}</span>
+        <span class="badge badge-muted">VRAM ${escapeHtml(formatGb(row.vram_gb))} · RAM ${escapeHtml(formatGb(row.ram_gb, 0))}</span>
+      </div>
+      <div class="model-card-actions">
+        <code>${escapeHtml(row.pull_command || `ollama pull ${row.ollama_tag}`)}</code>
+        <button class="btn btn-ghost copy-pull" type="button">Copy pull</button>
+        <button class="btn btn-secondary use-model" type="button">Use Model</button>
+      </div>
+    `;
+    card.querySelector(".copy-pull").addEventListener("click", (event) => {
+      copyText(row.pull_command || `ollama pull ${row.ollama_tag}`, event.currentTarget);
+    });
+    card.querySelector(".use-model").addEventListener("click", () => selectStudioModel(row.ollama_tag));
+    root.appendChild(card);
+  }
+}
+
+async function refreshHardware() {
+  $("hardware-summary").textContent = "Detecting CPU, RAM, GPU, and free disk…";
+  try {
+    const payload = await api("/api/hardware");
+    renderHardware(payload);
+  } catch (error) {
+    $("hardware-summary").textContent = error.message;
+    $("model-recs").innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
+  }
+}
+
 function switchTab(name) {
   for (const tab of document.querySelectorAll(".tab")) {
     tab.classList.toggle("is-active", tab.dataset.tab === name);
@@ -579,6 +737,7 @@ function switchTab(name) {
   if (name === "workspace") refreshWorkspace();
   if (name === "traces") refreshTraces();
   if (name === "evals") refreshEvals();
+  if (name === "hardware") refreshHardware();
 }
 
 function bindEvents() {
@@ -615,6 +774,15 @@ function bindEvents() {
   $("refresh-workspace").addEventListener("click", refreshWorkspace);
   $("refresh-traces").addEventListener("click", refreshTraces);
   $("refresh-evals").addEventListener("click", refreshEvals);
+  $("refresh-hardware").addEventListener("click", refreshHardware);
+  $("model-filter").addEventListener("input", renderModelRecs);
+  $("fit-filter").addEventListener("change", renderModelRecs);
+  $("copy-top-pick").addEventListener("click", (event) => {
+    copyText($("copy-top-pick").dataset.command || $("top-pick-pull").textContent, event.currentTarget);
+  });
+  $("use-top-pick").addEventListener("click", () => {
+    selectStudioModel($("use-top-pick").dataset.tag);
+  });
   $("eval-mock").addEventListener("click", () => runEvals(true));
   $("eval-live").addEventListener("click", () => runEvals(false));
   $("eval-filter").addEventListener("input", renderEvalCases);
