@@ -30,6 +30,8 @@ dependencies = [
   "typer>=0.12",
   "rich>=13.7",
   "python-dotenv>=1.0",
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
 ]
 
 [project.optional-dependencies]
@@ -49,7 +51,7 @@ Homepage = "https://github.com/austinslatey/local-llm-agent"
 where = ["src"]
 
 [tool.setuptools.package-data]
-local_agent = ["prompts/*.md"]
+local_agent = ["prompts/*.md", "web/static/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
