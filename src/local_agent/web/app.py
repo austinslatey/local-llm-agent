@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from local_agent import __version__
 from local_agent.agent import Agent, AgentResult, chat_history_from_messages
 from local_agent.config import Settings, bundled_static_dir, load_settings
+from local_agent.email_mailbox import email_status
 from local_agent.evals.runner import load_dataset, run_evals
 from local_agent.hardware import detect_hardware
 from local_agent.llm import ChatModel, LocalLLM, probe_server
@@ -105,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "hint": probe.get("hint"),
             "tools": tools,
             "tools_error": tools_error,
+            "email": email_status(connect=False),
             "version": __version__,
         }
 

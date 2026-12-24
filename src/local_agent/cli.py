@@ -16,6 +16,7 @@ from rich.table import Table
 from local_agent import __version__
 from local_agent.agent import MUTATING_TOOLS, Agent
 from local_agent.config import Settings, load_settings
+from local_agent.email_mailbox import email_status, list_email
 from local_agent.evals.runner import run_evals
 from local_agent.hardware import detect_hardware
 from local_agent.llm import LocalLLM, ToolCall, probe_server
@@ -107,6 +108,49 @@ def check(
             f"[yellow]Configured model {settings.model!r} was not in the list. "
             "Pass --model with one of the names above.[/yellow]"
         )
+
+
+@app.command("email")
+def email_cmd(
+    list_messages: bool = typer.Option(False, "--list", help="List recent mailbox messages."),
+    limit: int = typer.Option(10, "--limit", help="Maximum messages to list."),
+) -> None:
+    """Check whether a real mailbox is configured and optionally list messages."""
+    load_settings()
+    status = email_status(connect=True)
+    if not status.get("configured"):
+        console.print("[yellow]Email is not configured.[/yellow]")
+        console.print(status.get("message") or "")
+        raise typer.Exit(code=1)
+    if not status.get("connected"):
+        console.print("[red]Mailbox is configured but the connection failed.[/red]")
+        console.print(status.get("message") or status.get("error") or "")
+        raise typer.Exit(code=1)
+    backend = status.get("backend")
+    target = status.get("user") or status.get("maildir") or backend
+    console.print(f"[green]Connected[/green] to {backend} mailbox ({target}).")
+    if status.get("message_count") is not None:
+        console.print(f"Messages in folder: {status['message_count']}")
+    if not list_messages:
+        return
+    payload = list_email(limit=limit)
+    items = payload.get("items") or []
+    if not items:
+        console.print("Mailbox is empty.")
+        return
+    table = Table(title="Recent mailbox messages")
+    table.add_column("UID")
+    table.add_column("Date")
+    table.add_column("From")
+    table.add_column("Subject")
+    for item in items:
+        table.add_row(
+            str(item.get("uid") or ""),
+            str(item.get("date") or ""),
+            str(item.get("from") or ""),
+            str(item.get("subject") or ""),
+        )
+    console.print(table)
 
 
 @app.command()

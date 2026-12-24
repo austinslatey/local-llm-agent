@@ -25,7 +25,7 @@ flowchart LR
     UI["local-agent ui / desktop"] --> Loop
     Loop --> LLM["Local LLM<br/>Ollama / LM Studio"]
     Loop --> Client["MCP client manager"]
-    Client --> Workspace["Workspace MCP server<br/>notes, tasks, inbox, fetch"]
+    Client --> Workspace["Workspace MCP server<br/>notes, tasks, inbox, fetch, mailbox"]
     Client --> Extra["Optional extra MCP servers"]
     Loop --> Traces["runs/traces/*.jsonl"]
     CLI --> Evals["Eval harness"]
@@ -34,7 +34,7 @@ flowchart LR
     Evals --> Reports["runs/evals/*_report.md"]
 ```
 
-The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root.
+The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured.
 
 ## Quickstart
 
@@ -85,6 +85,30 @@ local-agent check --provider lmstudio --model local-model
 Default API: `http://localhost:1234/v1`
 
 On Windows, run the same commands in VS Code's terminal. Paths are handled with `pathlib`, files are read and written as UTF-8, and subprocesses are launched without POSIX shell assumptions.
+
+### Connect a real mailbox
+
+The workspace `inbox/` folder is sample notes for triage. It is not your email. To let the agent read a real mailbox, put credentials in `.env` (never paste them into chat):
+
+```bash
+# Gmail example: enable 2-Step Verification, then create an App Password
+LOCAL_AGENT_EMAIL_USER=you@gmail.com
+LOCAL_AGENT_EMAIL_PASSWORD=your-app-password
+LOCAL_AGENT_EMAIL_IMAP_HOST=imap.gmail.com
+LOCAL_AGENT_EMAIL_IMAP_PORT=993
+LOCAL_AGENT_EMAIL_FOLDER=INBOX
+```
+
+Outlook and Hotmail use `outlook.office365.com`. If the address is Gmail, Outlook, Yahoo, or iCloud, the host can be inferred from `LOCAL_AGENT_EMAIL_USER`. A local Maildir can be used instead with `LOCAL_AGENT_EMAIL_MAILDIR`.
+
+Check the connection without starting a chat:
+
+```bash
+local-agent email
+local-agent email --list
+```
+
+If those variables are unset, `email_status` and the agent say that email is not configured. They do not return workspace sample files as mailbox messages.
 
 ### Hardware detection and model recommendations
 
@@ -230,6 +254,7 @@ Built-in tools:
 | `write_note` | Create or update a `.md` / `.txt` note |
 | `list_tasks` / `add_task` / `complete_task` | Manage `tasks.json` and `TASKS.md` |
 | `triage_inbox` | Read `inbox/*.md` for classification and follow-up |
+| `email_status` / `list_email` / `search_email` / `read_email` | Read a configured IMAP or Maildir mailbox |
 | `fetch_url` | Fetch a public page with timeout and size limits |
 
 Path traversal (`..`, absolute paths outside the workspace) is rejected. `fetch_url` blocks `file://`, localhost, and private IPs.

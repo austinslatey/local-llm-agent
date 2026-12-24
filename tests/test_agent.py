@@ -149,6 +149,14 @@ class WorkspaceRuntime:
                 "type": "function",
                 "function": {"name": "triage_inbox", "description": "triage", "parameters": {}},
             },
+            {
+                "type": "function",
+                "function": {"name": "email_status", "description": "email status", "parameters": {}},
+            },
+            {
+                "type": "function",
+                "function": {"name": "list_email", "description": "list email", "parameters": {}},
+            },
         ]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
@@ -164,6 +172,13 @@ class WorkspaceRuntime:
                 '{"title": "Vendor renewal", "preview": "Need a decision before Friday"}'
                 "]}"
             )
+        if name == "email_status":
+            return (
+                '{"ok": true, "configured": false, "connected": false, "source": "mailbox", '
+                '"message": "Email is not configured."}'
+            )
+        if name == "list_email":
+            return '{"ok": false, "configured": false, "source": "mailbox", "items": []}'
         return '{"ok": false, "message": "unknown tool"}'
 
 
@@ -180,9 +195,9 @@ async def test_mock_email_follow_up_explains_missing_mailbox() -> None:
     )
     assert follow.status == "completed"
     assert "nothing further to add" not in follow.output.lower()
-    assert "cannot connect to your email" in follow.output.lower()
-    assert "Renew vendor contract" in follow.output
-    assert {event["name"] for event in follow.tool_events} == {"list_tasks", "triage_inbox"}
+    assert "not configured" in follow.output.lower()
+    assert "Vendor renewal" not in follow.output
+    assert {event["name"] for event in follow.tool_events} == {"email_status"}
 
 
 @pytest.mark.asyncio
