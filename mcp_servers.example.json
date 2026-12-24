@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "workspace": {
+      "command": "python",
+      "args": ["-m", "local_agent.mcp_server"],
+      "env": {
+        "LOCAL_AGENT_WORKSPACE": "examples/sample_workspace"
+      }
+    }
+  }
+}

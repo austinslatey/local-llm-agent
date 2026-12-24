@@ -1,0 +1,286 @@
+"""Command-line interface for the local LLM agent."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from local_agent import __version__
+from local_agent.agent import MUTATING_TOOLS, Agent
+from local_agent.config import Settings, load_settings
+from local_agent.evals.runner import run_evals
+from local_agent.llm import LocalLLM, ToolCall, probe_server
+from local_agent.mcp_client import MCPClientManager
+from local_agent.mcp_server.server import main as run_mcp_server
+from local_agent.tracing import (
+    JsonlTracer,
+    latest_files,
+    new_trace_path,
+    read_jsonl,
+    summarize_trace,
+)
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Local LLM agent with MCP tools and an eval harness.",
+)
+console = Console()
+
+
+def _settings(
+    provider: str | None,
+    model: str | None,
+    base_url: str | None,
+    workspace: Path | None,
+    max_steps: int | None,
+    prompt_version: str | None,
+) -> Settings:
+    return load_settings(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        workspace=workspace,
+        max_steps=max_steps,
+        prompt_version=prompt_version,
+    )
+
+
+def _confirm_factory(assume_yes: bool):
+    if assume_yes:
+        return None
+
+    def _confirm(call: ToolCall) -> bool:
+        preview = json.dumps(call.arguments, ensure_ascii=False)
+        return typer.confirm(f"Allow mutating tool {call.name}({preview})?", default=False)
+
+    return _confirm
+
+
+@app.callback()
+def _version_callback(
+    version: bool = typer.Option(False, "--version", help="Show version and exit."),
+) -> None:
+    if version:
+        console.print(__version__)
+        raise typer.Exit()
+
+
+@app.command()
+def check(
+    provider: str | None = typer.Option(None, "--provider", help="ollama | lmstudio | custom"),
+    model: str | None = typer.Option(None, "--model"),
+    base_url: str | None = typer.Option(None, "--base-url"),
+) -> None:
+    """Check connectivity to the local LLM server and list models."""
+    settings = _settings(provider, model, base_url, None, None, None)
+    result = probe_server(settings)
+    console.print(f"Provider: [bold]{settings.provider}[/bold]")
+    console.print(f"Base URL: {settings.base_url}")
+    if not result["ok"]:
+        console.print(f"[red]Not reachable:[/red] {result['error']}")
+        if result.get("hint"):
+            console.print(f"[yellow]Hint:[/yellow] {result['hint']}")
+        raise typer.Exit(code=1)
+    models = result.get("models") or []
+    console.print("[green]Server is reachable.[/green]")
+    if models:
+        table = Table(title="Available models")
+        table.add_column("Model")
+        for name in models:
+            table.add_row(name)
+        console.print(table)
+    if result.get("hint"):
+        console.print(f"[yellow]Hint:[/yellow] {result['hint']}")
+    if settings.model not in models and models:
+        console.print(
+            f"[yellow]Configured model {settings.model!r} was not in the list. "
+            "Pass --model with one of the names above.[/yellow]"
+        )
+
+
+@app.command()
+def run(
+    task: str = typer.Argument(..., help="Task for the agent to complete."),
+    provider: str | None = typer.Option(None, "--provider"),
+    model: str | None = typer.Option(None, "--model"),
+    base_url: str | None = typer.Option(None, "--base-url"),
+    workspace: Path | None = typer.Option(None, "--workspace"),
+    max_steps: int | None = typer.Option(None, "--max-steps"),
+    prompt_version: str | None = typer.Option(None, "--prompt-version"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip mutating tools."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not confirm mutating tools."),
+) -> None:
+    """Run the agent end-to-end on a task using MCP tools."""
+    settings = _settings(provider, model, base_url, workspace, max_steps, prompt_version)
+    result = asyncio.run(_run_once(settings, task, dry_run=dry_run, assume_yes=yes, history=None))
+    console.print()
+    console.print("[bold]Final answer[/bold]")
+    console.print(result.output)
+    if result.trace_path:
+        console.print(f"\nTrace: {result.trace_path}")
+    if result.status != "completed":
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def chat(
+    provider: str | None = typer.Option(None, "--provider"),
+    model: str | None = typer.Option(None, "--model"),
+    base_url: str | None = typer.Option(None, "--base-url"),
+    workspace: Path | None = typer.Option(None, "--workspace"),
+    max_steps: int | None = typer.Option(None, "--max-steps"),
+    prompt_version: str | None = typer.Option(None, "--prompt-version"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    yes: bool = typer.Option(False, "--yes", "-y"),
+) -> None:
+    """Start an interactive multi-turn session with tool calling."""
+    settings = _settings(provider, model, base_url, workspace, max_steps, prompt_version)
+    console.print("Interactive chat. Type [bold]exit[/bold] or [bold]quit[/bold] to stop.")
+    history: list[dict] = []
+    while True:
+        try:
+            task = console.input("[bold cyan]you>[/bold cyan] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print()
+            break
+        if not task:
+            continue
+        if task.lower() in {"exit", "quit"}:
+            break
+        result = asyncio.run(
+            _run_once(settings, task, dry_run=dry_run, assume_yes=yes, history=history)
+        )
+        console.print(f"[bold green]agent>[/bold green] {result.output}")
+        history = [msg for msg in result.messages if msg.get("role") != "system"]
+
+
+@app.command("mcp-server")
+def mcp_server(
+    workspace: Path | None = typer.Option(None, "--workspace"),
+) -> None:
+    """Run the built-in workspace MCP server over stdio."""
+    settings = _settings(None, None, None, workspace, None, None)
+    os.environ["LOCAL_AGENT_WORKSPACE"] = str(settings.workspace)
+    run_mcp_server()
+
+
+@app.command("eval")
+def eval_cmd(
+    mock: bool = typer.Option(False, "--mock", help="Use the deterministic mock LLM."),
+    limit: int | None = typer.Option(None, "--limit"),
+    tag: str | None = typer.Option(None, "--tag"),
+    model: str | None = typer.Option(None, "--model"),
+    provider: str | None = typer.Option(None, "--provider"),
+    base_url: str | None = typer.Option(None, "--base-url"),
+    compare: Path | None = typer.Option(None, "--compare", help="Previous eval JSONL to diff."),
+    llm_judge: bool = typer.Option(False, "--llm-judge", help="Also grade with an LLM rubric."),
+    prompt_version: str | None = typer.Option(None, "--prompt-version"),
+    max_steps: int | None = typer.Option(None, "--max-steps"),
+) -> None:
+    """Run the evaluation suite and write a failure-analysis report."""
+    settings = _settings(provider, model, base_url, None, max_steps, prompt_version)
+    payload = asyncio.run(
+        run_evals(
+            settings,
+            mock=mock,
+            limit=limit,
+            tag=tag,
+            llm_judge_enabled=llm_judge,
+            compare=compare,
+        )
+    )
+    summary = payload["summary"]
+    console.print(
+        f"Passed {summary['passed']}/{summary['total']} "
+        f"({summary['pass_rate']}%). Failed: {summary['failed']}."
+    )
+    console.print(f"JSONL: {payload['jsonl_path']}")
+    console.print(f"Report: {payload['report_path']}")
+    if summary["failed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def logs(
+    limit: int = typer.Option(10, "--limit"),
+) -> None:
+    """Summarize recent agent traces and eval runs."""
+    settings = load_settings()
+    traces = latest_files(settings.traces_dir, "*.jsonl", limit=limit)
+    evals = latest_files(settings.evals_dir, "*.jsonl", limit=limit)
+    if not traces and not evals:
+        console.print("No traces yet. Run `local-agent run` or `local-agent eval --mock`.")
+        return
+    if traces:
+        table = Table(title="Recent agent traces")
+        table.add_column("When")
+        table.add_column("Status")
+        table.add_column("Model")
+        table.add_column("Task")
+        for path in traces:
+            row = summarize_trace(path)
+            task = str(row.get("task") or "")
+            table.add_row(
+                str(row.get("timestamp") or path.name),
+                str(row.get("status") or "?"),
+                str(row.get("model") or "?"),
+                task[:60],
+            )
+        console.print(table)
+    if evals:
+        table = Table(title="Recent eval runs")
+        table.add_column("File")
+        table.add_column("Passed")
+        table.add_column("Failed")
+        for path in evals:
+            rows = read_jsonl(path)
+            final = next((row for row in reversed(rows) if row.get("type") == "final"), {})
+            table.add_row(
+                path.name,
+                str(final.get("passed", "?")),
+                str(final.get("failed", "?")),
+            )
+        console.print(table)
+
+
+async def _run_once(
+    settings: Settings,
+    task: str,
+    *,
+    dry_run: bool,
+    assume_yes: bool,
+    history: list[dict] | None,
+):
+    tracer = JsonlTracer(
+        new_trace_path(settings.traces_dir),
+        metadata={
+            "model": settings.model,
+            "provider": settings.provider,
+            "prompt_version": settings.prompt_version,
+            "workspace": str(settings.workspace),
+            "task": task,
+        },
+    )
+    async with MCPClientManager(settings) as runtime:
+        agent = Agent(
+            LocalLLM(settings),
+            runtime,
+            prompt_version=settings.prompt_version,
+            max_steps=settings.max_steps,
+            dry_run=dry_run,
+            confirm=_confirm_factory(assume_yes),
+            progress=lambda message: console.print(f"[dim]{message}[/dim]"),
+            tracer=tracer,
+        )
+        return await agent.run(task, history=history)
+
+
+# Imported by tests that assert mutating tool names stay in sync with the CLI gate.
+__all__ = ["app", "MUTATING_TOOLS"]
