@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>Local LLM Agent</h1>
-          <p class="brand-sub">Local chat · live email · images</p>
+          <p class="brand-sub">Local chat · live email · images · reels</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -72,6 +72,7 @@
     <nav class="tabs" aria-label="Primary views">
       <button class="tab is-active" data-tab="studio" type="button">Chat</button>
       <button class="tab" data-tab="images" type="button">Image Studio</button>
+      <button class="tab" data-tab="reels" type="button">Reels Generator</button>
       <button class="tab" data-tab="workspace" type="button">Workspace</button>
       <button class="tab" data-tab="settings" type="button">Settings</button>
     </nav>
@@ -623,8 +624,110 @@
           <input id="image-file-input" type="file" accept="image/*" hidden />
         </section>
       </section>
+
+      <section id="view-reels" class="view">
+        <aside class="panel reels-controls">
+          <div class="panel-head">
+            <h2>Reels Generator</h2>
+            <span id="reels-pace-badge" class="badge badge-muted">0 words</span>
+          </div>
+          <p class="lede">Paste a script, pick 15–45 seconds, and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
+          <div id="reels-engine-pills" class="reels-pills"></div>
+          <label class="stack">
+            <span>Script</span>
+            <textarea id="reels-script" rows="10" placeholder="Write or paste the spoken script…"></textarea>
+          </label>
+          <button id="reels-sample" class="btn btn-ghost" type="button">Insert sample hook structure</button>
+          <label class="stack reels-duration">
+            <span>Video length</span>
+            <div class="reels-duration-row">
+              <input id="reels-duration" type="range" min="15" max="45" step="1" value="30" />
+              <strong id="reels-duration-label" class="reels-duration-badge">30 seconds</strong>
+            </div>
+          </label>
+          <div class="reels-options">
+            <label class="stack">
+              <span>Tone / Style</span>
+              <select id="reels-tone">
+                <option value="energetic">Energetic</option>
+                <option value="educational">Educational</option>
+                <option value="storytelling">Storytelling</option>
+                <option value="bold">Bold / Viral</option>
+                <option value="calm">Calm / Aesthetic</option>
+              </select>
+            </label>
+            <label class="stack">
+              <span>Voice Preference</span>
+              <select id="reels-voice">
+                <option value="auto">Auto (local first)</option>
+              </select>
+            </label>
+            <label class="stack">
+              <span>Background Music Mood</span>
+              <select id="reels-music">
+                <option value="upbeat">Upbeat</option>
+                <option value="lofi">Lo-Fi Chill</option>
+                <option value="cinematic">Cinematic</option>
+                <option value="hype">Hype</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label class="stack">
+              <span>Visual Engine</span>
+              <select id="reels-visual">
+                <option value="auto">Auto (ComfyUI → Kinetic)</option>
+                <option value="comfyui">ComfyUI (Local GPU)</option>
+                <option value="kinetic">Kinetic Motion (Offline)</option>
+              </select>
+            </label>
+          </div>
+          <div class="action-row">
+            <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
+            <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
+          </div>
+          <p id="reels-error" class="lede reels-error" hidden></p>
+          <p id="reels-note" class="lede reels-note" hidden></p>
+        </aside>
+        <section class="panel reels-stage">
+          <div class="panel-head">
+            <h2>Preview</h2>
+            <span id="reels-status-pill" class="badge badge-muted">Idle</span>
+          </div>
+          <div id="reels-progress-card" class="reels-progress-card" hidden>
+            <div class="reels-progress-head">
+              <strong id="reels-progress-label">Starting…</strong>
+              <span id="reels-progress-pct">0%</span>
+            </div>
+            <div class="reels-progress-bar"><i id="reels-progress-fill"></i></div>
+            <ol id="reels-steps" class="reels-steps">
+              <li data-step="planning">Structuring script &amp; hook</li>
+              <li data-step="voiceover">Generating voiceover</li>
+              <li data-step="visuals">Creating 9:16 visuals</li>
+              <li data-step="music">Mixing background music</li>
+              <li data-step="rendering">Rendering .mp4</li>
+            </ol>
+          </div>
+          <div class="reels-preview-wrap">
+            <div id="reels-preview-empty" class="empty-state">Your vertical preview appears here after Generate Reel.</div>
+            <video id="reels-player" class="reels-player" controls playsinline hidden></video>
+          </div>
+          <div id="reels-result-actions" class="action-row" hidden>
+            <a id="reels-download" class="btn btn-primary" href="#">Download .mp4</a>
+            <span id="reels-meta-pill" class="badge badge-muted"></span>
+          </div>
+          <details id="reels-plan-details" class="reels-plan-details" hidden>
+            <summary>Timed Segments &amp; Captions</summary>
+            <div id="reels-plan-body"></div>
+          </details>
+          <div class="reels-history">
+            <h3>Recent Reels</h3>
+            <div id="reels-history-strip" class="reels-history-strip empty-state">No reels yet.</div>
+          </div>
+        </section>
+      </section>
     </main>
     <script src="/static/app.js"></script>
     <script src="/static/studio.js"></script>
+    <script src="/static/reels.js"></script>
   </body>
 </html>
