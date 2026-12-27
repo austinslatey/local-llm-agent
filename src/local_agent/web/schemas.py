@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -32,3 +34,45 @@ class EvalRunRequest(BaseModel):
     model: str | None = None
     base_url: str | None = None
     llm_judge: bool = False
+
+
+class ComfyLoraSpec(BaseModel):
+    name: str = Field(..., min_length=1)
+    strength_model: float = 0.8
+    strength_clip: float = 0.8
+
+
+class ComfyUploadRequest(BaseModel):
+    filename: str = "upload.png"
+    data_url: str = Field(..., min_length=1)
+    comfyui_url: str | None = None
+
+
+class ComfyGenerateRequest(BaseModel):
+    prompt: str = ""
+    negative_prompt: str = ""
+    model: str = ""
+    model_type: str = "checkpoint"
+    loras: list[ComfyLoraSpec] = Field(default_factory=list)
+    source_image: str | None = None
+    quality: str = "standard"
+    aspect: str = "1:1"
+    batch_size: int = Field(1, ge=1, le=4)
+    steps: int | None = None
+    cfg: float | None = None
+    denoise: float | None = None
+    sampler_name: str | None = None
+    scheduler: str | None = None
+    seed: int | None = None
+    custom_workflow_json: str | dict[str, Any] | None = None
+    comfyui_url: str | None = None
+    vae: str | None = None
+    clip: str | None = None
+
+
+class ComfyEnhanceRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    editing: bool = False
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
