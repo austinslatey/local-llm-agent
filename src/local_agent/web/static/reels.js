@@ -12,7 +12,10 @@
 
   const state = {
     capabilities: null,
+    recommendations: null,
+    plan: null,
     jobId: null,
+    savedPath: null,
     poll: null,
     generating: false,
   };
@@ -74,6 +77,7 @@
   function requestBody() {
     const script = $("reels-script").value.trim();
     if (!script) throw new Error("Paste or write a script first.");
+    const comfyModel = $("reels-comfy-model") ? $("reels-comfy-model").value : "";
     return {
       script,
       duration_seconds: Number($("reels-duration").value || 30),
@@ -81,6 +85,7 @@
       voice: $("reels-voice").value || "auto",
       music_mood: $("reels-music").value,
       visual_engine: $("reels-visual").value,
+      comfyui_model: comfyModel || null,
       provider: $("provider-select") ? $("provider-select").value : null,
       model: $("model-select") && $("model-select").value ? $("model-select").value : null,
     };
@@ -99,6 +104,12 @@
       .replaceAll('"', "&quot;");
   }
 
+  function voiceOptionValue(item) {
+    if (!item || item.id === "auto") return "auto";
+    if (item.engine === "edge-tts") return `edge-tts:${item.id}`;
+    return item.id;
+  }
+
   function renderCapabilities(payload) {
     state.capabilities = payload;
     const tts = (payload.tts_engines || []).find((item) => item.available && item.id !== "silent_fallback");
@@ -114,17 +125,173 @@
     voice.innerHTML = "";
     for (const item of payload.voices || []) {
       const option = document.createElement("option");
-      option.value = item.engine === "edge-tts" ? `edge-tts:${item.id}` : item.id === "auto" ? "auto" : item.engine;
-      if (item.id === "auto") option.value = "auto";
+      option.value = voiceOptionValue(item);
       option.textContent = `${item.name} · ${item.local ? "Local" : "Online"}`;
       voice.appendChild(option);
     }
     if ([...voice.options].some((option) => option.value === current)) voice.value = current;
     if (!payload.ffmpeg_available && payload.ffmpeg_hint) showError(payload.ffmpeg_hint);
     else if (payload.tts_note) showNote(payload.tts_note);
+    if (payload.recommendations) renderRecommendations(payload.recommendations);
+  }
+
+  function renderRecommendations(payload) {
+    state.recommendations = payload;
+    $("reels-hardware-summary").textContent = payload.hardware_summary || "Hardware summary unavailable.";
+    const voiceRoot = $("reels-voice-recs");
+    voiceRoot.innerHTML = "";
+    for (const item of payload.voices || []) {
+      const card = document.createElement("article");
+      card.className = "reels-rec-card";
+      card.innerHTML = `<header><strong>${escapeHtml(item.name)}</strong><span class="badge ${item.installed ? "badge-ok" : "badge-muted"}">${item.installed ? "Installed" : `~${item.size_mb} MB`}</span></header>
+        <p class="lede">${escapeHtml(item.gender_style)} · ${escapeHtml(item.hardware_fit)}</p>
+        <div class="reels-rec-actions"></div>`;
+      const actions = card.querySelector(".reels-rec-actions");
+      if (item.installed) {
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "btn btn-secondary";
+        use.textContent = "Use";
+        use.addEventListener("click", () => selectVoice(item.voice_id));
+        actions.appendChild(use);
+      } else {
+        const install = document.createElement("button");
+        install.type = "button";
+        install.className = "btn btn-primary";
+        install.textContent = "Install";
+        install.addEventListener("click", () => installVoice(item.id, install));
+        actions.appendChild(install);
+      }
+      voiceRoot.appendChild(card);
+    }
+    const visualRoot = $("reels-visual-recs");
+    visualRoot.innerHTML = "";
+    const modelSelect = $("reels-comfy-model");
+    const currentModel = modelSelect.value;
+    modelSelect.innerHTML = `<option value="">Auto checkpoint</option>`;
+    for (const item of payload.visual_models || []) {
+      const card = document.createElement("article");
+      card.className = "reels-rec-card";
+      const badge = item.recommended ? "Recommended" : `${item.vram_gb} GB VRAM`;
+      card.innerHTML = `<header><strong>${escapeHtml(item.name)}</strong><span class="badge ${item.recommended ? "badge-ok" : "badge-muted"}">${escapeHtml(badge)}</span></header>
+        <p class="lede">${escapeHtml(item.speed)} · ${escapeHtml(item.quality)} · ${escapeHtml(item.hardware_fit)}</p>
+        <p class="lede">${escapeHtml(item.installed ? "Detected in local ComfyUI / built-in." : item.folder_hint || "")}</p>
+        <div class="reels-rec-actions"></div>`;
+      const actions = card.querySelector(".reels-rec-actions");
+      if (item.can_use) {
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "btn btn-secondary";
+        use.textContent = "Use in Reels";
+        use.addEventListener("click", () => selectVisual(item));
+        actions.appendChild(use);
+      } else if (item.download_url) {
+        const link = document.createElement("a");
+        link.className = "btn btn-ghost";
+        link.href = item.download_url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        link.textContent = "Download model";
+        actions.appendChild(link);
+      }
+      visualRoot.appendChild(card);
+      if (item.comfy_model) {
+        const option = document.createElement("option");
+        option.value = item.comfy_model;
+        option.textContent = item.comfy_model;
+        modelSelect.appendChild(option);
+      }
+    }
+    if ([...modelSelect.options].some((option) => option.value === currentModel)) modelSelect.value = currentModel;
+  }
+
+  function selectVoice(voiceId) {
+    const voice = $("reels-voice");
+    if (![...voice.options].some((option) => option.value === voiceId)) {
+      const option = document.createElement("option");
+      option.value = voiceId;
+      option.textContent = `${voiceId} · Local`;
+      voice.appendChild(option);
+    }
+    voice.value = voiceId;
+  }
+
+  function selectVisual(item) {
+    if (item.engine === "kinetic" || item.id === "kinetic") {
+      $("reels-visual").value = "kinetic";
+      $("reels-comfy-model").value = "";
+      return;
+    }
+    $("reels-visual").value = "comfyui";
+    if (item.comfy_model) $("reels-comfy-model").value = item.comfy_model;
+  }
+
+  async function installVoice(voiceId, button) {
+    const previous = button.textContent;
+    button.disabled = true;
+    button.textContent = "Installing…";
+    showError("");
+    try {
+      await api("/api/reels/voices/install", { method: "POST", body: JSON.stringify({ voice_id: voiceId }) });
+      renderCapabilities(await api("/api/reels/capabilities"));
+      selectVoice(`piper:${voiceId}`);
+    } catch (error) {
+      showError(error.message);
+      button.disabled = false;
+      button.textContent = previous;
+    }
+  }
+
+  function formatPlan(plan) {
+    const lines = [
+      `# Timed Segments & Captions`,
+      `Target duration: ${plan.target_duration}s`,
+      `Hook: ${plan.hook_text || ""}`,
+      `Planner: ${plan.planner_source || ""}`,
+      "",
+    ];
+    for (const segment of plan.segments || []) {
+      const title = segment.is_hook ? "Hook" : `Beat ${segment.index}`;
+      lines.push(`## ${title} · ${Number(segment.start_sec).toFixed(1)}–${Number(segment.end_sec).toFixed(1)}s`);
+      lines.push(segment.text || "");
+      lines.push(`Motion / transition: ${segment.motion} · ${segment.transition}`);
+      const captions = (segment.caption_chunks || []).map((chunk) => chunk.text).join(" · ");
+      lines.push(`Captions: ${captions}`);
+      lines.push("");
+    }
+    return lines.join("\n").trim() + "\n";
+  }
+
+  async function copyText(value, button) {
+    const text = String(value || "");
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (error) {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      document.body.appendChild(area);
+      area.select();
+      copied = document.execCommand("copy");
+      area.remove();
+      if (!copied) console.error(error);
+    }
+    if (button && copied) {
+      const previous = button.textContent;
+      button.textContent = "Copied!";
+      window.setTimeout(() => {
+        button.textContent = previous;
+      }, 1400);
+    }
+    return copied;
   }
 
   function renderPlan(plan) {
+    state.plan = plan;
     const body = $("reels-plan-body");
     body.innerHTML = (plan.segments || [])
       .map((segment) => {
@@ -137,8 +304,7 @@
         </article>`;
       })
       .join("");
-    $("reels-plan-details").hidden = false;
-    $("reels-plan-details").open = true;
+    $("reels-plan-details").hidden = !(plan.segments || []).length;
   }
 
   function setProgress(job) {
@@ -156,13 +322,22 @@
     }
   }
 
+  function showSaveStatus(message, savedPath) {
+    const node = $("reels-save-status");
+    node.hidden = !message;
+    node.textContent = message || "";
+    state.savedPath = savedPath || null;
+    $("reels-open-folder").hidden = !savedPath;
+  }
+
   function showResult(job) {
+    state.jobId = job.job_id;
     const player = $("reels-player");
     player.src = `${job.video_url}?t=${Date.now()}`;
     player.hidden = false;
     $("reels-preview-empty").hidden = true;
     $("reels-result-actions").hidden = false;
-    $("reels-download").href = job.download_url;
+    showSaveStatus("", null);
     const size = job.file_size_bytes ? `${Math.max(1, Math.round(job.file_size_bytes / 1024))} KB` : "";
     $("reels-meta-pill").textContent = [
       `${job.duration_seconds}s`,
@@ -174,6 +349,22 @@
       .join(" · ");
     if (job.plan) renderPlan(job.plan);
     if (job.note) showNote(job.note);
+  }
+
+  async function saveReel(jobId) {
+    if (!jobId) throw new Error("Generate a reel first.");
+    const payload = await api(`/api/reels/save/${jobId}`, { method: "POST", body: "{}" });
+    const folderHint = payload.saved_path || payload.filename;
+    showSaveStatus(`Saved to Downloads\\${payload.filename}`, payload.saved_path);
+    showNote(`Saved to ${folderHint}`);
+    return payload;
+  }
+
+  async function openSavedFolder(jobId, path) {
+    await api(`/api/reels/open-folder/${jobId}`, {
+      method: "POST",
+      body: JSON.stringify(path ? { path } : {}),
+    });
   }
 
   async function refreshHistory() {
@@ -188,12 +379,25 @@
     strip.className = "reels-history-strip";
     strip.innerHTML = "";
     for (const job of jobs) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "reels-history-card";
-      button.innerHTML = `<strong>${escapeHtml(job.duration_seconds)}s · ${escapeHtml(job.tone)}</strong><span>${escapeHtml(job.created_at)}</span>`;
-      button.addEventListener("click", () => showResult(job));
-      strip.appendChild(button);
+      const card = document.createElement("div");
+      card.className = "reels-history-card";
+      card.innerHTML = `<strong>${escapeHtml(job.duration_seconds)}s · ${escapeHtml(job.tone)}</strong><span>${escapeHtml(job.created_at)}</span>`;
+      card.addEventListener("click", () => showResult(job));
+      const download = document.createElement("button");
+      download.type = "button";
+      download.className = "btn btn-ghost reels-history-download";
+      download.textContent = "Download";
+      download.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        showResult(job);
+        try {
+          await saveReel(job.job_id);
+        } catch (error) {
+          showError(error.message);
+        }
+      });
+      card.appendChild(download);
+      strip.appendChild(card);
     }
   }
 
@@ -254,6 +458,9 @@
     updatePace();
     try {
       renderCapabilities(await api("/api/reels/capabilities"));
+      if (!state.recommendations) {
+        renderRecommendations(await api("/api/reels/recommendations"));
+      }
       await refreshHistory();
     } catch (error) {
       showError(error.message);
@@ -269,6 +476,25 @@
   });
   $("reels-preview-plan").addEventListener("click", previewPlan);
   $("reels-generate").addEventListener("click", generate);
+  $("reels-copy-plan").addEventListener("click", async () => {
+    if (!state.plan) return;
+    await copyText(formatPlan(state.plan), $("reels-copy-plan"));
+  });
+  $("reels-download").addEventListener("click", async () => {
+    showError("");
+    try {
+      await saveReel(state.jobId);
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+  $("reels-open-folder").addEventListener("click", async () => {
+    try {
+      await openSavedFolder(state.jobId, state.savedPath);
+    } catch (error) {
+      showError(error.message);
+    }
+  });
   document.addEventListener("studio:reels", boot);
   boot();
 })();

@@ -1710,6 +1710,69 @@ html[data-theme="light"] .context-popover {
   margin-top: 0.85rem;
 }
 
+.reels-plan-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.reels-plan-summary h3 {
+  margin: 0;
+}
+
+.reels-save-status {
+  color: var(--ok);
+}
+
+.reels-models-drawer {
+  margin-top: 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  padding: 0.7rem 0.8rem;
+  background: var(--bg-soft);
+}
+
+.reels-models-drawer h3 {
+  margin: 0.8rem 0 0.4rem;
+  font-size: 0.92rem;
+}
+
+.reels-recs {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.reels-rec-card {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--bg-elev);
+}
+
+.reels-rec-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+.reels-rec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+.reels-history-card {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.reels-history-download {
+  justify-self: start;
+}
+
 .reels-plan-body,
 #reels-plan-body {
   display: grid;
