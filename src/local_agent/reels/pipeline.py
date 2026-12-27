@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -23,7 +26,12 @@ from local_agent.reels.renderer import (
     find_ffmpeg,
     render_reel,
 )
-from local_agent.reels.tts import select_tts_engine, synthesize_plan, tts_capabilities
+from local_agent.reels.tts import (
+    CREATE_NO_WINDOW,
+    select_tts_engine,
+    synthesize_plan,
+    tts_capabilities,
+)
 from local_agent.reels.visuals import render_plan_frames, select_visual_engine, visual_capabilities
 
 SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -190,6 +198,24 @@ class ReelJobManager:
         path = self.job_dir(job_id) / "reel.mp4"
         return path if path.is_file() else None
 
+    def save_to_downloads(self, job_id: str) -> dict[str, Any]:
+        source = self.video_path(job_id)
+        if source is None:
+            raise FileNotFoundError("Reel video not found.")
+        destination_dir = downloads_dir()
+        destination = unique_download_path(destination_dir)
+        shutil.copy2(source, destination)
+        return {
+            "saved_path": str(destination),
+            "filename": destination.name,
+            "size_bytes": destination.stat().st_size,
+        }
+
+    def open_saved_folder(self, job_id: str, path: str | None = None) -> dict[str, Any]:
+        target = resolve_open_path(self, job_id, path)
+        open_in_file_manager(target)
+        return {"ok": True, "path": str(target)}
+
     def job_dir(self, job_id: str) -> Path:
         if not job_id or not SAFE_JOB_ID.fullmatch(job_id) or ".." in job_id:
             raise ValueError("Invalid job id.")
@@ -300,3 +326,54 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def downloads_dir() -> Path:
+    override = (os.environ.get("LOCAL_AGENT_DOWNLOADS_DIR") or "").strip()
+    path = Path(override).expanduser() if override else Path.home() / "Downloads"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def unique_download_path(directory: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = directory / f"reel-{stamp}.mp4"
+    index = 2
+    while candidate.exists():
+        candidate = directory / f"reel-{stamp}-{index}.mp4"
+        index += 1
+    return candidate
+
+
+def resolve_open_path(manager: ReelJobManager, job_id: str, raw_path: str | None) -> Path:
+    allowed = [manager.root.resolve(), downloads_dir().resolve()]
+    if raw_path:
+        candidate = Path(raw_path).expanduser().resolve()
+    else:
+        video = manager.video_path(job_id)
+        if video is None:
+            raise FileNotFoundError("Reel video not found.")
+        candidate = video.resolve()
+    if not candidate.exists():
+        raise FileNotFoundError("That file is no longer on disk.")
+    for root in allowed:
+        try:
+            candidate.relative_to(root)
+            return candidate
+        except ValueError:
+            continue
+    raise ValueError("Path is outside the reels workspace and Downloads folder.")
+
+
+def open_in_file_manager(path: Path) -> None:
+    resolved = path.resolve()
+    kwargs: dict[str, Any] = {"check": False}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+        subprocess.Popen(["explorer", f"/select,{resolved}"], **kwargs)
+        return
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(resolved)], **kwargs)
+        return
+    folder = resolved if resolved.is_dir() else resolved.parent
+    subprocess.Popen(["xdg-open", str(folder)], **kwargs)

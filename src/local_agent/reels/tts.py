@@ -13,6 +13,10 @@ from typing import Any, Protocol
 
 from local_agent.reels.models import EngineInfo, ReelPlan, VoiceInfo
 from local_agent.reels.planner import realign_plan_to_audio
+from local_agent.reels.recommendations import (
+    find_piper_binary,
+    installed_piper_models,
+)
 
 CREATE_NO_WINDOW = 0x08000000
 DEFAULT_SAMPLE_RATE = 22050
@@ -39,23 +43,35 @@ class PiperTTSEngine:
     local = True
 
     def available(self) -> bool:
-        return shutil.which("piper") is not None and _piper_model() is not None
+        return find_piper_binary() is not None and _piper_model() is not None
 
     def note(self) -> str:
-        if shutil.which("piper") is None:
-            return "Install Piper and put `piper` on PATH."
+        if find_piper_binary() is None:
+            return "Install a Piper neural voice from Voices & Visual Models, or put `piper` on PATH."
         if _piper_model() is None:
-            return f"Set {PIPER_MODEL_ENV} to a Piper .onnx voice model."
+            return "Install a local Piper .onnx voice from Voices & Visual Models."
         return "Offline neural TTS via the Piper CLI."
 
     def voices(self) -> list[VoiceInfo]:
+        voices: list[VoiceInfo] = []
+        for model in installed_piper_models():
+            voices.append(
+                VoiceInfo(
+                    id=f"piper:{model.stem}",
+                    name=f"{model.stem} · Piper",
+                    engine=self.id,
+                    local=True,
+                )
+            )
+        if voices:
+            return voices
         model = _piper_model()
         if not model:
             return []
-        return [VoiceInfo(id=model.stem, name=model.stem, engine=self.id, local=True)]
+        return [VoiceInfo(id=f"piper:{model.stem}", name=f"{model.stem} · Piper", engine=self.id, local=True)]
 
     def synthesize(self, text: str, output_path: Path, voice: str) -> Path:
-        binary = shutil.which("piper")
+        binary = find_piper_binary()
         model = _piper_model(voice)
         if not binary or model is None:
             raise RuntimeError("Piper is not available.")
@@ -95,6 +111,20 @@ class NativeOSTTSEngine:
 
     def voices(self) -> list[VoiceInfo]:
         backend = _native_backend() or "native"
+        if backend == "sapi":
+            installed = _list_sapi_voices()
+            if installed:
+                return [
+                    VoiceInfo(id=f"sapi:{name}", name=name, engine=self.id, local=True)
+                    for name in installed
+                ]
+        if backend == "say":
+            installed = _list_macos_voices()
+            if installed:
+                return [
+                    VoiceInfo(id=f"say:{name}", name=name, engine=self.id, local=True)
+                    for name in installed
+                ]
         labels = {
             "sapi": "Windows SAPI",
             "say": "macOS say",
@@ -217,6 +247,14 @@ def select_tts_engine(voice: str = "auto") -> TTSEngine:
         edge = engines["edge-tts"]
         if edge.available():
             return edge
+    if requested.startswith("piper:"):
+        piper = engines["piper"]
+        if piper.available():
+            return piper
+    if requested.startswith(("sapi:", "say:", "native:")) or requested in {"sapi", "say", "native"}:
+        native = engines["native"]
+        if native.available():
+            return native
     for engine in list_tts_engines():
         if engine.id == "edge-tts":
             continue
@@ -386,21 +424,22 @@ def _native_backend() -> str | None:
 
 
 def _piper_model(voice: str | None = None) -> Path | None:
-    candidates: list[Path] = []
+    requested = (voice or "").strip()
+    if requested.startswith("piper:"):
+        requested = requested.split(":", 1)[1]
+    models = installed_piper_models()
+    if requested and requested not in {"auto", "piper"}:
+        for path in models:
+            if path.stem == requested or path.name == requested or str(path) == requested:
+                return path
+        candidate = Path(requested).expanduser()
+        if candidate.is_file():
+            return candidate
+    if models:
+        return models[0]
     env = (os.getenv(PIPER_MODEL_ENV) or "").strip()
     if env:
-        candidates.append(Path(env).expanduser())
-    if voice and voice not in {"auto", "piper"} and voice.endswith(".onnx"):
-        candidates.append(Path(voice).expanduser())
-    search_roots = [
-        Path.cwd() / "models" / "piper",
-        Path.home() / ".local" / "share" / "piper",
-        Path.home() / "piper",
-    ]
-    for root in search_roots:
-        if root.is_dir():
-            candidates.extend(sorted(root.glob("*.onnx")))
-    for path in candidates:
+        path = Path(env).expanduser()
         if path.is_file():
             return path
     return None
@@ -413,6 +452,8 @@ def _resolve_voice(voice: str, engine: TTSEngine) -> str:
         return voices[0].id if voices else "auto"
     if cleaned.startswith("edge-tts:"):
         return cleaned.split(":", 1)[1]
+    if cleaned.startswith(("piper:", "sapi:", "say:", "native:")):
+        return cleaned.split(":", 1)[1]
     return cleaned
 
 
@@ -420,8 +461,9 @@ def _sapi_speak(text: str, output_path: Path, voice: str) -> None:
     escaped_text = text.replace("'", "''")
     escaped_path = str(output_path).replace("'", "''")
     voice_line = ""
-    if voice and voice not in {"auto", "sapi", "native"}:
-        voice_line = f"$synth.SelectVoice('{voice.replace(chr(39), chr(39)+chr(39))}'); "
+    selected = voice.split(":", 1)[1] if voice.startswith("sapi:") else voice
+    if selected and selected not in {"auto", "sapi", "native"}:
+        voice_line = f"$synth.SelectVoice('{selected.replace(chr(39), chr(39)+chr(39))}'); "
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -444,8 +486,9 @@ def _sapi_speak(text: str, output_path: Path, voice: str) -> None:
 def _macos_say(text: str, output_path: Path, voice: str) -> None:
     aiff = output_path.with_suffix(".aiff")
     command = ["say", "-o", str(aiff)]
-    if voice and voice not in {"auto", "say", "native"}:
-        command.extend(["-v", voice])
+    selected = voice.split(":", 1)[1] if voice.startswith("say:") else voice
+    if selected and selected not in {"auto", "say", "native"}:
+        command.extend(["-v", selected])
     command.append(text)
     completed = subprocess.run(command, capture_output=True, check=False, **_subprocess_kwargs())
     if completed.returncode != 0:
@@ -498,6 +541,53 @@ def _convert_to_wav(source: Path, dest: Path) -> None:
         if completed.returncode == 0 and dest.is_file():
             return
     raise RuntimeError(f"Could not convert {source.name} to WAV. Install FFmpeg.")
+
+
+def _list_sapi_voices() -> list[str]:
+    if sys.platform != "win32":
+        return []
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$synth.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }; "
+        "$synth.Dispose();"
+    )
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        check=False,
+        **_subprocess_kwargs(),
+    )
+    if completed.returncode != 0:
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in (completed.stdout or b"").decode("utf-8", "replace").splitlines():
+        name = raw.strip()
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        names.append(name)
+    return names
+
+
+def _list_macos_voices() -> list[str]:
+    if sys.platform != "darwin" or not shutil.which("say"):
+        return []
+    completed = subprocess.run(
+        ["say", "-v", "?"],
+        capture_output=True,
+        check=False,
+        **_subprocess_kwargs(),
+    )
+    if completed.returncode != 0:
+        return []
+    names: list[str] = []
+    for raw in (completed.stdout or b"").decode("utf-8", "replace").splitlines():
+        name = raw.split()[0].strip() if raw.strip() else ""
+        if name:
+            names.append(name)
+    return names[:24]
 
 
 def _subprocess_kwargs() -> dict[str, object]:
