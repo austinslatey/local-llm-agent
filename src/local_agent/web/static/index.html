@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>Local LLM Agent</h1>
-          <p class="brand-sub">MCP tools · local models · evals</p>
+          <p class="brand-sub">MCP tools · local models · images · evals</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -75,6 +75,7 @@
       <button class="tab" data-tab="traces" type="button">Traces</button>
       <button class="tab" data-tab="evals" type="button">Evals Dashboard</button>
       <button class="tab" data-tab="hardware" type="button">Hardware &amp; Models</button>
+      <button class="tab" data-tab="images" type="button">Image Studio</button>
     </nav>
 
     <main>
@@ -359,7 +360,140 @@
           </div>
         </section>
       </section>
+
+      <section id="view-images" class="view">
+        <section class="image-studio">
+          <div class="image-studio-bar">
+            <div class="image-studio-status">
+              <span id="comfy-connection-pill" class="badge badge-muted">ComfyUI checking…</span>
+              <label class="field comfy-url-field">
+                <span>ComfyUI URL</span>
+                <input id="comfy-url" type="url" value="http://127.0.0.1:8188" spellcheck="false" />
+              </label>
+              <button id="comfy-refresh" class="btn btn-ghost" type="button">Refresh Models</button>
+            </div>
+            <div class="image-studio-presets">
+              <div class="preset-group">
+                <span class="preset-label">QUALITY</span>
+                <div class="seg-pill" id="quality-pills" role="group" aria-label="Quality">
+                  <button type="button" data-quality="draft">Draft</button>
+                  <button type="button" data-quality="standard" class="is-active">Standard</button>
+                  <button type="button" data-quality="high">High</button>
+                </div>
+              </div>
+              <div class="preset-group">
+                <span class="preset-label">ASPECT</span>
+                <div class="seg-pill" id="aspect-pills" role="group" aria-label="Aspect">
+                  <button type="button" data-aspect="1:1" class="is-active">1:1</button>
+                  <button type="button" data-aspect="3:4">3:4</button>
+                  <button type="button" data-aspect="4:3">4:3</button>
+                  <button type="button" data-aspect="16:9">16:9</button>
+                </div>
+              </div>
+              <span id="image-mode-pill" class="badge badge-muted">Create Image</span>
+            </div>
+            <div id="edit-strength-row" class="edit-strength-row" hidden>
+              <label>
+                <span>Denoise / Edit Strength</span>
+                <input id="edit-denoise" type="range" min="0.05" max="1" step="0.05" value="0.65" />
+                <strong id="edit-denoise-value">0.65</strong>
+              </label>
+            </div>
+          </div>
+
+          <div id="image-stage" class="image-stage">
+            <div id="image-empty" class="image-empty">
+              <div class="image-empty-mark" aria-hidden="true"></div>
+              <h2>What do you want to create or edit?</h2>
+              <div class="preset-row image-examples">
+                <button class="chip" type="button" data-image-example="a lighthouse at dusk, dramatic storm clouds, cinematic">a lighthouse at dusk, dramatic storm clouds, cinematic</button>
+                <button class="chip" type="button" data-image-example="a neon alley in the rain, reflections, moody">a neon alley in the rain, reflections, moody</button>
+                <button class="chip" type="button" data-image-example="a cozy reading nook by a window, warm morning light">a cozy reading nook by a window, warm morning light</button>
+              </div>
+              <div id="image-dropzone" class="image-dropzone" tabindex="0">
+                <strong>Reference / Source Image</strong>
+                <p>Drop or click to upload an image to edit — drag any generated image back in to iterate.</p>
+              </div>
+            </div>
+            <div id="image-source-preview" class="image-source-preview" hidden>
+              <img id="image-source-thumb" alt="Source image" />
+              <div>
+                <p class="eyebrow-label">Source image</p>
+                <p id="image-source-name">Ready to edit</p>
+              </div>
+              <button id="image-source-clear" class="btn btn-ghost" type="button">Remove</button>
+            </div>
+            <div id="image-gallery" class="image-gallery" hidden></div>
+            <p id="image-studio-error" class="image-studio-error" hidden></p>
+          </div>
+
+          <div id="image-history-drawer" class="image-history-drawer" hidden>
+            <div class="panel-head">
+              <h3>History</h3>
+              <button id="image-history-close" class="btn btn-ghost" type="button">Close</button>
+            </div>
+            <div id="image-history-strip" class="image-history-strip"></div>
+          </div>
+
+          <form id="image-composer" class="image-composer">
+            <div class="image-composer-prompt">
+              <textarea id="image-prompt" rows="2" placeholder="Describe your image or how to edit it..."></textarea>
+              <button id="image-enhance" class="btn btn-ghost image-enhance" type="button" title="Enhance prompt">✨ Enhance</button>
+            </div>
+            <div id="image-negative-wrap" class="image-negative-wrap" hidden>
+              <span>NEGATIVE PROMPT</span>
+              <textarea id="image-negative" rows="2" placeholder="What to avoid..."></textarea>
+            </div>
+            <div class="image-composer-toolbar">
+              <button id="image-negative-toggle" class="btn btn-ghost" type="button">Negative</button>
+              <button id="image-history-toggle" class="btn btn-ghost" type="button">History</button>
+              <button id="image-lora-toggle" class="btn btn-ghost" type="button">
+                LoRAs <span id="image-lora-count" class="lora-count" hidden>0</span>
+              </button>
+              <div class="image-model-picker">
+                <button id="image-model-button" class="btn btn-ghost image-model-button" type="button">
+                  <span id="image-model-family" class="model-family">Model</span>
+                  <span id="image-model-label">Select a model</span>
+                </button>
+                <div id="image-model-menu" class="image-popover image-model-menu" hidden>
+                  <input id="image-model-search" type="search" placeholder="Search..." />
+                  <div id="image-model-list" class="image-model-list"></div>
+                </div>
+              </div>
+              <label class="batch-select">
+                <span class="sr-only">Batch</span>
+                <select id="image-batch">
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                </select>
+              </label>
+              <button id="image-advanced-toggle" class="btn btn-ghost" type="button" title="Advanced settings">⚙</button>
+              <button id="image-generate" class="btn btn-primary image-generate" type="submit">Create</button>
+            </div>
+            <div id="image-lora-popover" class="image-popover image-lora-popover" hidden>
+              <input id="image-lora-search" type="search" placeholder="Search LoRAs..." />
+              <div id="image-lora-available" class="image-lora-available"></div>
+              <div id="image-lora-active" class="image-lora-active"></div>
+            </div>
+            <div id="image-advanced-popover" class="image-popover image-advanced-popover" hidden>
+              <label>Steps <input id="image-steps" type="number" min="1" max="150" placeholder="auto" /></label>
+              <label>CFG <input id="image-cfg" type="number" min="0" max="30" step="0.5" placeholder="auto" /></label>
+              <label>Denoise <input id="image-denoise" type="number" min="0.05" max="1" step="0.05" placeholder="auto" /></label>
+              <label>Sampler <select id="image-sampler"></select></label>
+              <label>Scheduler <select id="image-scheduler"></select></label>
+              <label>Seed <input id="image-seed" type="number" placeholder="random" /></label>
+              <label class="advanced-workflow">Custom Workflow JSON
+                <textarea id="image-custom-workflow" rows="4" placeholder="Optional ComfyUI API workflow with {{PROMPT}}, {{NEGATIVE_PROMPT}}, {{IMAGE}}, {{SEED}}"></textarea>
+              </label>
+            </div>
+          </form>
+          <input id="image-file-input" type="file" accept="image/*" hidden />
+        </section>
+      </section>
     </main>
     <script src="/static/app.js"></script>
+    <script src="/static/studio.js"></script>
   </body>
 </html>

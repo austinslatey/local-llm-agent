@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import queue
@@ -20,6 +21,20 @@ from fastapi.staticfiles import StaticFiles
 
 from local_agent import __version__
 from local_agent.agent import Agent, AgentResult, chat_history_from_messages
+from local_agent.comfyui import (
+    DEFAULT_COMFYUI_URL,
+    ComfyUIError,
+    build_workflow,
+    infer_family,
+    list_saved_images,
+    pick_unet_assets,
+    probe_comfyui,
+    public_workflow,
+    resolve_comfyui_url,
+    run_workflow,
+    save_local_image,
+    upload_image,
+)
 from local_agent.config import Settings, bundled_static_dir, load_settings
 from local_agent.email_mailbox import email_status
 from local_agent.evals.runner import load_dataset, run_evals
@@ -51,7 +66,14 @@ from local_agent.updater import (
     launch_windows_updater,
     schedule_process_exit,
 )
-from local_agent.web.schemas import EvalRunRequest, RunRequest, TaskCreateRequest
+from local_agent.web.schemas import (
+    ComfyEnhanceRequest,
+    ComfyGenerateRequest,
+    ComfyUploadRequest,
+    EvalRunRequest,
+    RunRequest,
+    TaskCreateRequest,
+)
 
 STATIC_DIR = bundled_static_dir()
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -65,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ensure_workspace(base_settings.workspace)
     base_settings.traces_dir.mkdir(parents=True, exist_ok=True)
     base_settings.evals_dir.mkdir(parents=True, exist_ok=True)
+    base_settings.images_dir.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI(title="Local LLM Agent", version=__version__)
     app.state.settings = base_settings
@@ -343,6 +366,188 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "report": report,
         }
 
+    @app.get("/api/comfyui/status")
+    async def comfyui_status(url: str | None = None) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload = await asyncio.to_thread(probe_comfyui, resolved)
+        payload["default_url"] = DEFAULT_COMFYUI_URL
+        return payload
+
+    @app.post("/api/comfyui/upload")
+    async def comfyui_upload(payload: ComfyUploadRequest) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(payload.comfyui_url)
+            image_bytes, content_type = _decode_data_url(payload.data_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        local_name = save_local_image(
+            app.state.settings.images_dir,
+            payload.filename,
+            image_bytes,
+            prefix="source",
+        )
+        try:
+            uploaded = await asyncio.to_thread(
+                upload_image,
+                resolved,
+                local_name,
+                image_bytes,
+                content_type,
+            )
+        except ComfyUIError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "comfy_name": uploaded["name"],
+            "preview_url": f"/api/comfyui/images/{local_name}",
+            "filename": local_name,
+            "subfolder": uploaded.get("subfolder") or "",
+            "type": uploaded.get("type") or "input",
+        }
+
+    @app.post("/api/comfyui/generate")
+    async def comfyui_generate(payload: ComfyGenerateRequest) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(payload.comfyui_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        prompt = payload.prompt.strip()
+        if not prompt and not payload.custom_workflow_json:
+            raise HTTPException(status_code=400, detail="Prompt must not be empty.")
+        if not payload.model and not payload.custom_workflow_json:
+            raise HTTPException(status_code=400, detail="Choose a checkpoint or diffusion model.")
+        catalog = await asyncio.to_thread(probe_comfyui, resolved)
+        if not catalog.get("connected"):
+            raise HTTPException(
+                status_code=503,
+                detail=catalog.get("hint") or catalog.get("error") or "ComfyUI is offline.",
+            )
+        vae = payload.vae
+        clip = payload.clip
+        clips: list[str] = []
+        if payload.model_type == "unet" and not payload.custom_workflow_json:
+            vae, clip, clips = pick_unet_assets(
+                family=_family_for_model(catalog, payload.model),
+                vaes=list(catalog.get("vaes") or []),
+                clips=list(catalog.get("clips") or []),
+                vae=payload.vae,
+                clip=payload.clip,
+            )
+        try:
+            workflow = build_workflow(
+                prompt=prompt,
+                negative_prompt=payload.negative_prompt,
+                model=payload.model,
+                model_type=payload.model_type or "checkpoint",
+                loras=[item.model_dump() for item in payload.loras],
+                source_image=payload.source_image,
+                quality=payload.quality,
+                aspect=payload.aspect,
+                batch_size=payload.batch_size,
+                steps=payload.steps,
+                cfg=payload.cfg,
+                denoise=payload.denoise,
+                sampler_name=payload.sampler_name,
+                scheduler=payload.scheduler,
+                seed=payload.seed,
+                custom_workflow_json=payload.custom_workflow_json,
+                vae=vae,
+                clip=clip,
+                clips=clips,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        meta = workflow.get("_meta") or {}
+        metadata = {
+            "prompt": prompt,
+            "negative_prompt": payload.negative_prompt,
+            "model": payload.model,
+            "model_type": payload.model_type,
+            "loras": [item.model_dump() for item in payload.loras],
+            "source_image": payload.source_image,
+            "seed": meta.get("seed", payload.seed),
+            "quality": payload.quality,
+            "aspect": payload.aspect,
+            "denoise": meta.get("denoise", payload.denoise),
+            "steps": meta.get("steps", payload.steps),
+            "cfg": meta.get("cfg", payload.cfg),
+            "sampler_name": payload.sampler_name,
+            "scheduler": payload.scheduler,
+            "batch_size": payload.batch_size,
+            "comfyui_url": resolved,
+        }
+        try:
+            result = await asyncio.to_thread(
+                run_workflow,
+                resolved,
+                workflow,
+                app.state.settings.images_dir,
+                metadata=metadata,
+            )
+        except ComfyUIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "prompt_id": result["prompt_id"],
+            "images": result["images"],
+            "workflow": public_workflow(workflow),
+        }
+
+    @app.get("/api/comfyui/history")
+    def comfyui_history() -> dict[str, Any]:
+        images = list_saved_images(app.state.settings.images_dir)
+        generated = [
+            item
+            for item in images
+            if not str(item.get("filename") or "").startswith("source_")
+        ]
+        return {"ok": True, "images": generated}
+
+    @app.get("/api/comfyui/images/{filename}")
+    def comfyui_image(filename: str) -> FileResponse:
+        path = _safe_image_file(app.state.settings.images_dir, filename)
+        media = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path, media_type=media)
+
+    @app.post("/api/comfyui/enhance-prompt")
+    async def comfyui_enhance_prompt(payload: ComfyEnhanceRequest) -> dict[str, Any]:
+        try:
+            current = _override_settings(
+                app.state.settings,
+                provider=payload.provider,
+                model=payload.model,
+                base_url=payload.base_url,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        probe = await asyncio.to_thread(probe_server, current)
+        if not probe.get("ok"):
+            return {
+                "ok": False,
+                "error": probe.get("error") or "No local LLM is running.",
+                "hint": probe.get("hint") or "Start Ollama or LM Studio, then try Enhance again.",
+                "prompt": payload.prompt,
+            }
+        try:
+            enhanced = await asyncio.to_thread(_enhance_image_prompt, current, payload)
+        except Exception as exc:  # noqa: BLE001 - surface local LLM failures to the UI
+            return {
+                "ok": False,
+                "error": str(exc),
+                "hint": "Start Ollama or LM Studio, then try Enhance again.",
+                "prompt": payload.prompt,
+            }
+        return {"ok": True, "prompt": enhanced, "original": payload.prompt}
+
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
@@ -562,6 +767,76 @@ def _safe_file(directory: Path, item_id: str, suffix: str) -> Path:
     if not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found.")
     return candidate
+
+
+def _safe_image_file(directory: Path, filename: str) -> Path:
+    if not filename or not SAFE_ID.fullmatch(filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid identifier.")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        raise HTTPException(status_code=400, detail="Invalid identifier.")
+    directory_resolved = directory.resolve()
+    candidate = (directory_resolved / filename).resolve()
+    try:
+        candidate.relative_to(directory_resolved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Not found.")
+    return candidate
+
+
+def _decode_data_url(data_url: str) -> tuple[bytes, str]:
+    raw = (data_url or "").strip()
+    if not raw:
+        raise ValueError("Image data is required.")
+    content_type = "image/png"
+    encoded = raw
+    if raw.startswith("data:"):
+        header, _, encoded = raw.partition(",")
+        if not encoded:
+            raise ValueError("Image data URL is missing payload.")
+        mime = header[5:].split(";")[0].strip()
+        if mime:
+            content_type = mime
+    try:
+        image_bytes = base64.b64decode(encoded, validate=False)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("Image data is not valid base64.") from exc
+    if not image_bytes:
+        raise ValueError("Image data is empty.")
+    return image_bytes, content_type
+
+
+def _family_for_model(catalog: dict[str, Any], model: str) -> str:
+    for group in ("checkpoints", "diffusion_models"):
+        for item in catalog.get(group) or []:
+            if isinstance(item, dict) and item.get("name") == model:
+                return str(item.get("family") or "Model")
+            if item == model:
+                return "Model"
+    return infer_family(model)
+
+
+def _enhance_image_prompt(settings: Settings, payload: ComfyEnhanceRequest) -> str:
+    instruction = (
+        "Rewrite the user's image-edit instruction as a crisp, vivid prompt for an image model. "
+        "Keep the requested change, mention the important visual details, and return only the prompt."
+        if payload.editing
+        else "Expand the user's short idea into a crisp, vivid image-generation prompt. "
+        "Include subject, setting, lighting, style, and composition. Return only the prompt."
+    )
+    llm = LocalLLM(settings)
+    response = llm.complete(
+        [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": payload.prompt.strip()},
+        ]
+    )
+    text = (response.content or "").strip().strip('"')
+    if not text:
+        raise RuntimeError("The local LLM returned an empty prompt.")
+    return text
 
 
 def _workspace_http_error(exc: WorkspaceError) -> HTTPException:

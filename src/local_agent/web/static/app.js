@@ -1111,6 +1111,7 @@ function switchTab(name) {
   if (name === "traces") refreshTraces();
   if (name === "evals") refreshEvals();
   if (name === "hardware") refreshHardware();
+  if (name === "images") document.dispatchEvent(new Event("studio:images"));
 }
 
 function bindEvents() {
