@@ -108,7 +108,7 @@ local-agent email
 local-agent email --list
 ```
 
-If those variables are unset, `email_status` and the agent say that email is not configured. They do not return workspace sample files as mailbox messages.
+The desktop app can also **Sign in with Google** for live Gmail, or save IMAP credentials in **Settings → Email & Accounts**. If no account is connected, `email_status`, `triage_inbox`, and the agent say that email is not configured. They do not return workspace sample files as mailbox messages.
 
 ### Hardware detection and model recommendations
 
@@ -214,8 +214,8 @@ The screenshots show an update from `v0.1.2` to `v0.1.3`.
 ### Cut a new Windows `.exe` release
 
 ```bash
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
@@ -254,13 +254,11 @@ You can also paste a different ComfyUI URL in the Image Studio bar and click **R
 
 If ComfyUI is offline, Image Studio shows: start ComfyUI on `http://127.0.0.1:8188` or enter your ComfyUI URL.
 
-Mock mode lets you record the UI even when a local model is not running:
+The desktop Chat tab always talks to your live local model. Mock mode stays on the CLI (`local-agent run --mock`, `local-agent eval --mock`) and in pytest.
 
-```bash
-local-agent ui --no-browser --workspace examples/sample_workspace
-```
+Connect Gmail from **Settings → Email & Accounts** with **Sign in with Google**. Create a Desktop OAuth client in [Google Cloud Console Credentials](https://console.cloud.google.com/apis/credentials), enable the Gmail API, paste the Client ID, then approve access in the browser. Other providers can use **Other Email (IMAP)** with an app password.
 
-Then open `http://127.0.0.1:8765`, leave **Mock mode** checked, and send **Triage Inbox & Write Daily Brief**. While the run is in progress, Agent Studio shows the mock model's scripted thinking plus the current step (waiting on the model, tool calls, and tool results). Use **Copy prompt**, **Copy thinking**, and **Copy output** to grab those texts for debugging. The packaged Windows app also has an **Update** button; see [In-app Updates](#in-app-updates).
+The **Context** button in Chat shows estimated context use, lets you pick a window from 4K to 256K, and sets when older turns compact. While a run is in progress, Chat shows thinking plus the current step. Use **Copy prompt**, **Copy thinking**, and **Copy output** to grab those texts for debugging. The packaged Windows app also has an **Update** button; see [In-app Updates](#in-app-updates).
 
 ## MCP server and extra tools
 
@@ -351,12 +349,12 @@ Use this as a 2–3 minute portfolio recording script:
 
 1. Show `local-agent check` listing a local Ollama or LM Studio model.
 2. Run `local-agent ui` and show the connection badge, model selector, and workspace path.
-3. In Agent Studio, keep mock mode on if needed, then run **Triage Inbox & Write Daily Brief** and expand the tool-call inspector.
-4. Switch to Workspace & Tasks and show the new tasks plus `notes/daily-brief.md`.
-5. Run **Search Project Docs**, then open Traces and click the latest run.
+3. In Chat, send **Summarize my unread emails** or **List my open tasks** and expand the tool-call inspector.
+4. Switch to Workspace and show files plus tasks.
+5. Open **Settings → Email & Accounts** and show Sign in with Google.
 6. Show a safety refusal, for example `Read ../../etc/passwd`.
-7. Open Evals Dashboard, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
-8. Open **Hardware & Models**, refresh the spec cards, and show the top pick plus `ollama pull` commands. You can also run `local-agent hardware`.
+7. Open **Settings → Traces & Evals**, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
+8. Open **Settings → Hardware & Models**, refresh the spec cards, and show the top pick plus Install / `ollama pull`. You can also run `local-agent hardware`.
 9. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
 10. If ComfyUI is running, open **Image Studio**, refresh models, generate an image, then drag it back in as a source and edit it.
 
