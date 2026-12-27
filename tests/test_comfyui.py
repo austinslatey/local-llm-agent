@@ -13,11 +13,13 @@ from fastapi.testclient import TestClient
 from local_agent.comfyui import (
     ComfyUIManager,
     build_workflow,
+    describe_unet_pairing,
     detect_comfyui_installs,
     detect_comfyui_shared_models_dir,
     extra_model_paths_file,
     infer_family,
     load_comfyui_config,
+    pick_unet_assets,
     probe_comfyui,
     reset_comfyui_manager,
     resolve_comfyui_install,
@@ -186,8 +188,10 @@ def test_build_workflow_image_edit_uses_load_and_denoise() -> None:
     )
     assert workflow["4"]["class_type"] == "LoadImage"
     assert workflow["4"]["inputs"]["image"] == "source.png"
+    assert workflow["12"]["class_type"] == "ImageScale"
+    assert workflow["12"]["inputs"]["crop"] == "center"
     assert workflow["5"]["class_type"] == "VAEEncode"
-    assert workflow["5"]["inputs"]["pixels"] == ["4", 0]
+    assert workflow["5"]["inputs"]["pixels"] == ["12", 0]
     assert workflow["9"]["class_type"] == "RepeatLatentBatch"
     assert workflow["6"]["inputs"]["latent_image"] == ["9", 0]
     assert workflow["6"]["inputs"]["denoise"] == 0.65
@@ -767,4 +771,183 @@ def test_detect_posix_comfy_desktop_home_layout(
     assert detect_comfyui_shared_models_dir(comfy) == shared.resolve()
     scanned = scan_disk_assets()
     assert "posix_shared.safetensors" in scanned["inventory"]["checkpoints"]
+
+
+ZIMAGE_CLIPS = [
+    "t5xxl_fp16.safetensors",
+    "clip_l.safetensors",
+    "qwen_2.5_vl_7b.safetensors",
+    "qwen_3_4b.safetensors",
+]
+ZIMAGE_VAES = ["sdxl_vae.safetensors", "ae.safetensors"]
+
+
+def test_z_image_pairs_qwen3_4b_instead_of_4096_dim_encoder() -> None:
+    vae, clip, clips = pick_unet_assets(
+        family="Z-Image",
+        vaes=ZIMAGE_VAES,
+        clips=ZIMAGE_CLIPS,
+    )
+    assert clip == "qwen_3_4b.safetensors"
+    assert clips == ["qwen_3_4b.safetensors"]
+    assert vae == "ae.safetensors"
+    pairing = describe_unet_pairing(family="Z-Image", vaes=ZIMAGE_VAES, clips=ZIMAGE_CLIPS)
+    assert pairing["clip_type"] == "lumina2"
+    assert pairing["error"] is None
+
+
+def test_z_image_missing_qwen3_encoder_is_actionable() -> None:
+    with pytest.raises(ValueError, match="qwen_3_4b"):
+        pick_unet_assets(
+            family="Z-Image",
+            vaes=ZIMAGE_VAES,
+            clips=["t5xxl_fp16.safetensors", "qwen_2.5_vl_7b.safetensors"],
+        )
+
+
+def test_flux_and_qwen_image_pair_family_encoders() -> None:
+    flux_vae, flux_clip, flux_clips = pick_unet_assets(
+        family="Flux",
+        vaes=ZIMAGE_VAES,
+        clips=ZIMAGE_CLIPS,
+    )
+    assert flux_vae == "ae.safetensors"
+    assert flux_clip == "clip_l.safetensors"
+    assert flux_clips == ["clip_l.safetensors", "t5xxl_fp16.safetensors"]
+
+    qwen_vae, qwen_clip, qwen_clips = pick_unet_assets(
+        family="Qwen Image",
+        vaes=ZIMAGE_VAES,
+        clips=ZIMAGE_CLIPS,
+    )
+    assert qwen_vae == "ae.safetensors"
+    assert qwen_clip == "qwen_2.5_vl_7b.safetensors"
+    assert qwen_clips == ["qwen_2.5_vl_7b.safetensors"]
+
+
+def test_build_workflow_z_image_txt2img_and_img2img() -> None:
+    txt = build_workflow(
+        prompt="a paper lantern over water",
+        model="z_image_turbo_bf16.safetensors",
+        model_type="unet",
+        vae="ae.safetensors",
+        clip="qwen_3_4b.safetensors",
+        clips=["qwen_3_4b.safetensors"],
+        quality="draft",
+        aspect="9:16",
+        seed=3,
+    )
+    assert txt["1"]["class_type"] == "UNETLoader"
+    assert txt["10"]["class_type"] == "CLIPLoader"
+    assert txt["10"]["inputs"]["clip_name"] == "qwen_3_4b.safetensors"
+    assert txt["10"]["inputs"]["type"] == "lumina2"
+    assert txt["11"]["inputs"]["vae_name"] == "ae.safetensors"
+    assert txt["5"]["class_type"] == "EmptySD3LatentImage"
+    assert txt["5"]["inputs"]["width"] == 768
+    assert txt["5"]["inputs"]["height"] == 1344
+    assert txt["13"]["class_type"] == "ModelSamplingAuraFlow"
+    assert txt["6"]["inputs"]["model"] == ["13", 0]
+    assert txt["6"]["inputs"]["cfg"] == 1.0
+    assert txt["6"]["inputs"]["steps"] == 8
+
+    edit = build_workflow(
+        prompt="restyle this screenshot as a neon poster",
+        model="z_image_turbo_bf16.safetensors",
+        model_type="unet",
+        source_image="shot.png",
+        denoise=0.6,
+        vae="ae.safetensors",
+        clip="qwen_3_4b.safetensors",
+        clips=["qwen_3_4b.safetensors"],
+        aspect="1:1",
+        seed=4,
+    )
+    assert edit["4"]["class_type"] == "LoadImage"
+    assert edit["12"]["class_type"] == "ImageScale"
+    assert edit["12"]["inputs"]["width"] == 1024
+    assert edit["5"]["inputs"]["pixels"] == ["12", 0]
+    assert edit["6"]["inputs"]["denoise"] == 0.6
+    assert edit["10"]["inputs"]["type"] == "lumina2"
+
+
+def test_pairing_endpoint_and_z_image_generate(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def assets(_url=None):
+        return {
+            "ok": True,
+            "connected": True,
+            "checkpoints": [],
+            "diffusion_models": [{"name": "z_image_turbo_bf16.safetensors", "family": "Z-Image"}],
+            "loras": [],
+            "vaes": ZIMAGE_VAES,
+            "clips": ZIMAGE_CLIPS,
+            "text_encoders": ZIMAGE_CLIPS,
+        }
+
+    def online(_url=None):
+        payload = assets()
+        payload.update(
+            {
+                "base_url": "http://127.0.0.1:8188",
+                "samplers": ["euler"],
+                "schedulers": ["normal"],
+                "error": None,
+                "hint": None,
+            }
+        )
+        return payload
+
+    captured: dict[str, object] = {}
+
+    def fake_run(base_url, workflow, output_dir, metadata=None, **_kwargs):
+        captured["workflow"] = workflow
+        captured["metadata"] = metadata or {}
+        output_dir.mkdir(parents=True, exist_ok=True)
+        filename = "20261227T000000Z_0.png"
+        (output_dir / filename).write_bytes(PNG_1X1)
+        record = {
+            "id": "20261227T000000Z_0",
+            "filename": filename,
+            "url": f"/api/comfyui/images/{filename}",
+            "metadata": metadata or {},
+        }
+        (output_dir / "20261227T000000Z_0.json").write_text(json.dumps(record["metadata"]), encoding="utf-8")
+        return {"prompt_id": "zimg", "images": [record], "workflow": workflow}
+
+    monkeypatch.setattr("local_agent.web.app.probe_comfyui", online)
+    monkeypatch.setattr("local_agent.web.app.scan_comfy_assets", assets)
+    monkeypatch.setattr("local_agent.web.app.run_workflow", fake_run)
+
+    pairing = client.get(
+        "/api/comfyui/pairing",
+        params={"model": "z_image_turbo_bf16.safetensors", "model_type": "unet"},
+    )
+    assert pairing.status_code == 200
+    body = pairing.json()
+    assert body["clip"] == "qwen_3_4b.safetensors"
+    assert body["vae"] == "ae.safetensors"
+    assert body["clip_type"] == "lumina2"
+
+    generated = client.post(
+        "/api/comfyui/generate",
+        json={
+            "prompt": "make the UI cinematic",
+            "model": "z_image_turbo_bf16.safetensors",
+            "model_type": "unet",
+            "source_image": "shot.png",
+            "denoise": 0.58,
+            "aspect": "9:16",
+            "seed": 21,
+        },
+    )
+    assert generated.status_code == 200
+    workflow = generated.json()["workflow"]
+    assert workflow["10"]["inputs"]["clip_name"] == "qwen_3_4b.safetensors"
+    assert workflow["10"]["inputs"]["type"] == "lumina2"
+    assert workflow["12"]["class_type"] == "ImageScale"
+    html = client.get("/").text
+    assert 'id="image-companion-row"' in html
+    js = client.get("/static/studio.js").text
+    assert "/api/comfyui/pairing" in js
 

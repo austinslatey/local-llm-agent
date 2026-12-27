@@ -12,6 +12,9 @@ const imageState = {
   history: [],
   generating: false,
   enhancing: false,
+  clip: "",
+  vae: "",
+  pairing: null,
 };
 
 function imageApi(path, options = {}) {
@@ -132,12 +135,80 @@ function renderModelMenu() {
 }
 
 function selectImageModel(model) {
+  const changed = imageState.model !== model.name;
   imageState.model = model.name;
   imageState.modelType = model.modelType;
   imageState.family = model.family;
   $("image-model-family").textContent = model.family;
   $("image-model-label").textContent = model.name;
   $("image-model-menu").hidden = true;
+  if (changed) {
+    imageState.clip = "";
+    imageState.vae = "";
+  }
+  refreshCompanionPairing();
+}
+
+function fillAssetSelect(select, values, preferred) {
+  if (!select) return;
+  const previous = preferred || select.value;
+  select.innerHTML = "";
+  const auto = document.createElement("option");
+  auto.value = "";
+  auto.textContent = "Auto";
+  select.appendChild(auto);
+  for (const value of values || []) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  }
+  if ([...select.options].some((option) => option.value === previous)) {
+    select.value = previous;
+  }
+}
+
+async function refreshCompanionPairing() {
+  const row = $("image-companion-row");
+  const summary = $("image-companion-summary");
+  if (!row) return;
+  if (imageState.modelType !== "unet" || !imageState.model) {
+    row.hidden = true;
+    imageState.pairing = null;
+    imageState.clip = "";
+    imageState.vae = "";
+    return;
+  }
+  row.hidden = false;
+  const catalog = imageState.catalog || {};
+  fillAssetSelect($("image-clip-select"), catalog.clips || catalog.text_encoders || [], imageState.clip);
+  fillAssetSelect($("image-vae-select"), catalog.vaes || [], imageState.vae);
+  try {
+    const params = new URLSearchParams({
+      model: imageState.model,
+      model_type: imageState.modelType,
+      url: comfyUrl(),
+    });
+    if (imageState.clip) params.set("clip", imageState.clip);
+    if (imageState.vae) params.set("vae", imageState.vae);
+    const pairing = await imageApi(`/api/comfyui/pairing?${params.toString()}`);
+    imageState.pairing = pairing;
+    const clipLabel = pairing.clips && pairing.clips.length > 1 ? pairing.clips.join(" + ") : pairing.clip || "none";
+    if (summary) {
+      summary.textContent = pairing.error
+        ? pairing.error
+        : `Using ${clipLabel} (${pairing.clip_type || "clip"}) and VAE ${pairing.vae || "none"}.`;
+    }
+    if (!imageState.clip && pairing.clip && $("image-clip-select")) {
+      $("image-clip-select").value = pairing.clip;
+    }
+    if (!imageState.vae && pairing.vae && $("image-vae-select")) {
+      $("image-vae-select").value = pairing.vae;
+    }
+    if (pairing.error) setStudioError(pairing.error);
+  } catch (error) {
+    if (summary) summary.textContent = error.message;
+  }
 }
 
 function ensureDefaultModel() {
@@ -346,6 +417,7 @@ async function refreshComfyStatus() {
     ensureDefaultModel();
     renderModelMenu();
     renderLoraPopover();
+    refreshCompanionPairing();
     if (!status.connected) {
       setStudioError(status.hint || status.error || "Start ComfyUI on http://127.0.0.1:8188 or enter your ComfyUI URL above");
     } else {
@@ -451,6 +523,8 @@ async function generateImage(event) {
         seed: seedRaw === "" ? null : Number(seedRaw),
         custom_workflow_json: custom || null,
         comfyui_url: comfyUrl(),
+        clip: imageState.modelType === "unet" ? ($("image-clip-select") && $("image-clip-select").value) || imageState.clip || null : null,
+        vae: imageState.modelType === "unet" ? ($("image-vae-select") && $("image-vae-select").value) || imageState.vae || null : null,
       }),
     });
     imageState.results = [...(payload.images || []), ...imageState.results];
@@ -605,6 +679,18 @@ function bindImageStudio() {
     $("image-model-search").focus();
   });
   $("image-model-search").addEventListener("input", renderModelMenu);
+  if ($("image-clip-select")) {
+    $("image-clip-select").addEventListener("change", () => {
+      imageState.clip = $("image-clip-select").value;
+      refreshCompanionPairing();
+    });
+  }
+  if ($("image-vae-select")) {
+    $("image-vae-select").addEventListener("change", () => {
+      imageState.vae = $("image-vae-select").value;
+      refreshCompanionPairing();
+    });
+  }
   $("image-advanced-toggle").addEventListener("click", () => {
     const open = $("image-advanced-popover").hidden;
     closePopovers("image-advanced-popover");

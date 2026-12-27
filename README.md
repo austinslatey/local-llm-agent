@@ -249,7 +249,8 @@ COMFYUI_BASE_URL=http://127.0.0.1:8188
 You can also paste a different ComfyUI URL in the Image Studio bar and click **Refresh Models**. The studio reads installed checkpoints, UNET/diffusion models, LoRAs, samplers, and schedulers from ComfyUI. No extra Python packages are required.
 
 - **Create Image** — prompt, optional negative prompt, quality (`Draft` / `Standard` / `High`), aspect (`1:1`, `3:4`, `4:3`, `16:9`), batch size, and one or more LoRAs with model/CLIP strengths.
-- **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`.
+- **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`. Source images are scaled and center-cropped to the selected aspect before latent encoding.
+- **Companion CLIP / VAE** — diffusion models auto-pair family-matched text encoders and VAEs (Z-Image → `qwen_3_4b` + `lumina2` + `ae.safetensors`, Flux → `clip_l` + `t5xxl` + `ae.safetensors`, Qwen Image → `qwen_2.5_vl` + `qwen_image`). Image Studio shows the chosen companions and lets you override them. A missing encoder or VAE returns a clear install hint instead of a KSampler shape error.
 - **Enhance** — asks the currently selected Ollama or LM Studio model to expand a short idea into a fuller image prompt.
 - Results are saved under `runs/images/` with a JSON sidecar for prompt, model, LoRAs, seed, and denoise.
 
@@ -263,7 +264,7 @@ Local setup:
 
 - **FFmpeg** is required for the final MP4. Install it and keep `ffmpeg` on PATH. Windows builds: [gyan.dev FFmpeg](https://www.gyan.dev/ffmpeg/builds/).
 - **Voiceover** prefers local engines: installed Piper neural voices, then each Windows SAPI / macOS `say` / `espeak-ng` / `pyttsx3` voice by name. Open **Voices & Visual Models (Fitted to Your Hardware)** to install curated Piper voices locally. `edge-tts` is optional and labeled **Online · Free**; it is used only when selected. If no speech engine is present, a timed silent track still lets rendering finish.
-- **Visuals** use ComfyUI when it is running (9:16 frames, then scaled to 1080×1920). The same hardware panel recommends Flux, SDXL Lightning/Turbo, or SD 1.5 checkpoints for the detected GPU. Otherwise the built-in kinetic engine draws offline Pillow frames, so the tab works with no GPU.
+- **Visuals** use ComfyUI when it is running (9:16 frames, then cover-cropped to 1080×1920). Pick **ComfyUI (Local GPU)** to choose a checkpoint or diffusion model, optional LoRA, and companion CLIP/VAE. Upload one or more screenshots to img2img-restyle them across beats, with a transformation-strength slider and an optional visual style prompt. Leave screenshots empty to generate each scene from scratch. If you explicitly choose ComfyUI, generation errors stay visible instead of silently switching engines. Kinetic Motion remains the offline fallback and can use uploaded screenshots as stylized 9:16 backgrounds. The hardware panel still recommends Flux, SDXL Lightning/Turbo, or SD 1.5 checkpoints for the detected GPU.
 - **Planner** keeps each script sentence as its own beat, preserves punctuation and hyphens, and falls back to that sentence-preserving splitter if the local LLM drops or fuses the user's wording.
 - **Download .mp4** copies the finished reel into your real Downloads folder, which works in the Windows desktop app as well as a local browser. **Copy Segments & Captions** copies the timed breakdown.
 - Drop custom `.wav` / `.mp3` beds into `<workspace>/reels/music/<mood>/` (`upbeat`, `lofi`, `cinematic`, `hype`) to replace the procedural soundtrack.

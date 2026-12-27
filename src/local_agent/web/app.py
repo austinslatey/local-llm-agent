@@ -25,6 +25,7 @@ from local_agent.comfyui import (
     DEFAULT_COMFYUI_URL,
     ComfyUIError,
     build_workflow,
+    describe_unet_pairing,
     get_comfyui_manager,
     infer_family,
     list_saved_images,
@@ -77,7 +78,7 @@ from local_agent.mock_llm import MockLLM
 from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
 from local_agent.reels.models import ReelRequest
-from local_agent.reels.pipeline import ReelJobManager
+from local_agent.reels.pipeline import ReelJobManager, resolve_reel_reference, save_reel_reference
 from local_agent.reels.recommendations import install_piper_voice, recommend_reels_setup
 from local_agent.tracing import (
     JsonlTracer,
@@ -104,6 +105,7 @@ from local_agent.web.schemas import (
     ImapAccountRequest,
     PiperVoiceInstallRequest,
     PullModelRequest,
+    ReelReferenceUploadRequest,
     RunRequest,
     TaskCreateRequest,
 )
@@ -592,6 +594,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["launcher_status"] = manager.get("status")
         return payload
 
+    @app.get("/api/comfyui/pairing")
+    async def comfyui_pairing(
+        model: str,
+        model_type: str = "unet",
+        url: str | None = None,
+        vae: str | None = None,
+        clip: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        assets = await asyncio.to_thread(scan_comfy_assets, resolved)
+        family = _family_for_model(assets, model) if model_type == "unet" else infer_family(model)
+        pairing = describe_unet_pairing(
+            family=family,
+            vaes=list(assets.get("vaes") or []),
+            clips=list(assets.get("clips") or assets.get("text_encoders") or []),
+            vae=vae,
+            clip=clip,
+        )
+        pairing["ok"] = pairing.get("error") is None
+        pairing["model"] = model
+        pairing["model_type"] = model_type
+        pairing["connected"] = bool(assets.get("connected"))
+        return pairing
+
     @app.get("/api/comfyui/config")
     async def comfyui_config() -> dict[str, Any]:
         return await asyncio.to_thread(app.state.comfyui.config_payload)
@@ -692,13 +721,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         clip = payload.clip
         clips: list[str] = []
         if payload.model_type == "unet" and not payload.custom_workflow_json:
-            vae, clip, clips = pick_unet_assets(
-                family=_family_for_model(catalog, payload.model),
-                vaes=list(catalog.get("vaes") or []),
-                clips=list(catalog.get("clips") or []),
-                vae=payload.vae,
-                clip=payload.clip,
-            )
+            assets = await asyncio.to_thread(scan_comfy_assets, resolved)
+            try:
+                vae, clip, clips = pick_unet_assets(
+                    family=_family_for_model(assets, payload.model) or _family_for_model(catalog, payload.model),
+                    vaes=list(assets.get("vaes") or catalog.get("vaes") or []),
+                    clips=list(assets.get("clips") or catalog.get("clips") or []),
+                    vae=payload.vae,
+                    clip=payload.clip,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             workflow = build_workflow(
                 prompt=prompt,
@@ -741,6 +774,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "scheduler": payload.scheduler,
             "batch_size": payload.batch_size,
             "comfyui_url": resolved,
+            "vae": vae,
+            "clip": clip,
+            "clips": clips,
+            "clip_type": meta.get("clip_type"),
+            "family": meta.get("family"),
         }
         try:
             result = await asyncio.to_thread(
@@ -823,6 +861,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "diffusion_models": catalog.get("diffusion_models") or [],
             "loras": catalog.get("loras") or [],
             "vaes": catalog.get("vaes") or [],
+            "clips": catalog.get("clips") or catalog.get("text_encoders") or [],
             "controlnets": catalog.get("controlnets") or [],
             "upscalers": catalog.get("upscalers") or [],
             "text_encoders": catalog.get("text_encoders") or catalog.get("clips") or [],
@@ -853,8 +892,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "plan": plan.model_dump()}
 
+    @app.post("/api/reels/references")
+    async def reels_upload_reference(payload: ReelReferenceUploadRequest) -> dict[str, Any]:
+        try:
+            image_bytes, _content_type = _decode_data_url(payload.data_url)
+            saved = await asyncio.to_thread(
+                save_reel_reference,
+                app.state.settings.workspace,
+                payload.filename,
+                image_bytes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **saved}
+
+    @app.get("/api/reels/references/{ref_id}")
+    def reels_reference_image(ref_id: str) -> FileResponse:
+        try:
+            path = resolve_reel_reference(app.state.settings.workspace, ref_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Reference screenshot not found.") from exc
+        media = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path, media_type=media)
+
     @app.post("/api/reels/generate")
     async def reels_generate(payload: ReelRequest) -> dict[str, Any]:
+        try:
+            for ref_id in payload.reference_ids:
+                resolve_reel_reference(app.state.settings.workspace, ref_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         status = app.state.reels.start(payload)
         return {"ok": True, **status.model_dump()}
 
