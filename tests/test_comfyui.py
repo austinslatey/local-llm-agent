@@ -10,7 +10,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from local_agent.comfyui import build_workflow, infer_family, probe_comfyui
+from local_agent.comfyui import (
+    build_workflow,
+    detect_comfyui_installs,
+    infer_family,
+    probe_comfyui,
+    reset_comfyui_manager,
+    resolve_comfyui_install,
+    scan_disk_assets,
+    write_extra_model_paths,
+)
 from local_agent.config import load_settings
 from local_agent.web.app import create_app
 
@@ -56,6 +65,8 @@ OBJECT_INFO = {
     },
     "VAELoader": {"input": {"required": {"vae_name": [["ae.safetensors", "sdxl_vae.safetensors"], {}]}}},
     "CLIPLoader": {"input": {"required": {"clip_name": [["clip_l.safetensors", "t5xxl.safetensors"], {}]}}},
+    "ControlNetLoader": {"input": {"required": {"control_net_name": [["canny.safetensors"], {}]}}},
+    "UpscaleModelLoader": {"input": {"required": {"model_name": [["4x-UltraSharp.pth"], {}]}}},
 }
 
 
@@ -107,6 +118,8 @@ def test_probe_comfyui_parses_object_info(monkeypatch: pytest.MonkeyPatch) -> No
     assert "karras" in payload["schedulers"]
     assert "ae.safetensors" in payload["vaes"]
     assert "clip_l.safetensors" in payload["clips"]
+    assert "canny.safetensors" in payload["controlnets"]
+    assert "4x-UltraSharp.pth" in payload["upscalers"]
 
 
 def test_probe_comfyui_offline_is_graceful(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -375,6 +388,203 @@ def test_index_includes_image_studio(client: TestClient) -> None:
     html = client.get("/").text
     assert "Image Studio" in html
     assert "Describe your image or how to edit it..." in html
+    assert "ComfyUI Launcher" in html
+    assert 'id="comfy-install-path"' in html
     js = client.get("/static/studio.js")
     assert js.status_code == 200
     assert "/api/comfyui/generate" in js.text
+    launcher = client.get("/static/comfyui.js")
+    assert launcher.status_code == 200
+    assert "/api/comfyui/launch" in launcher.text
+
+
+def _write_model(folder: Path, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"model")
+    return path
+
+
+def _portable_install(root: Path) -> Path:
+    (root / "python_embeded").mkdir(parents=True)
+    (root / "python_embeded" / "python.exe").write_bytes(b"python")
+    comfy = root / "ComfyUI"
+    comfy.mkdir()
+    (comfy / "main.py").write_text("print('comfy')\n", encoding="utf-8")
+    models = comfy / "models"
+    _write_model(models / "checkpoints", "sd_xl_base_1.0.safetensors")
+    _write_model(models / "loras", "detail_tweaker.safetensors")
+    _write_model(models / "vae", "ae.safetensors")
+    _write_model(models / "controlnet", "canny.safetensors")
+    _write_model(models / "upscale_models", "4x-UltraSharp.pth")
+    _write_model(models / "diffusion_models", "flux1-dev-unet.safetensors")
+    _write_model(models / "clip", "clip_l.safetensors")
+    return root
+
+
+def test_detect_portable_and_venv_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    portable = _portable_install(tmp_path / "ComfyUI_windows_portable")
+    resolved = resolve_comfyui_install(portable)
+    assert resolved is not None
+    assert resolved["kind"] == "portable"
+    assert resolved["main_py"].endswith("main.py")
+    assert resolved["python"].endswith("python.exe")
+
+    standard = tmp_path / "ComfyUI"
+    (standard / "venv" / "bin").mkdir(parents=True)
+    (standard / "venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (standard / "main.py").write_text("print('comfy')\n", encoding="utf-8")
+    venv_install = resolve_comfyui_install(standard)
+    assert venv_install is not None
+    assert venv_install["kind"] == "venv"
+    assert venv_install["python"].endswith("python")
+
+    monkeypatch.setenv("COMFYUI_DIR", str(portable))
+    found = detect_comfyui_installs()
+    assert any(item["root"] == str(portable.resolve()) for item in found)
+
+
+def test_extra_model_paths_yaml_and_disk_scan(tmp_path: Path) -> None:
+    models = tmp_path / "shared-models"
+    _write_model(models / "checkpoints", "flux.safetensors")
+    _write_model(models / "loras", "film_grain.safetensors")
+    _write_model(models / "vae", "sdxl_vae.safetensors")
+    _write_model(models / "controlnet", "depth.safetensors")
+    _write_model(models / "upscale_models", "4x.pth")
+    _write_model(models / "unet", "wan.gguf")
+    yaml_path = write_extra_model_paths(models, tmp_path / "extra_model_paths.yaml")
+    text = yaml_path.read_text(encoding="utf-8")
+    assert "base_path:" in text
+    assert "checkpoints: checkpoints" in text
+    assert "loras: loras" in text
+    assert "vae: vae" in text
+    assert "controlnet: controlnet" in text
+    assert "upscale_models: upscale_models" in text
+    assert "diffusion_models: diffusion_models" in text
+    assert "clip_vision: clip_vision" in text
+
+    scanned = scan_disk_assets(models_dir=models)
+    assert "flux.safetensors" in scanned["inventory"]["checkpoints"]
+    assert "film_grain.safetensors" in scanned["inventory"]["loras"]
+    assert "sdxl_vae.safetensors" in scanned["inventory"]["vaes"]
+    assert "depth.safetensors" in scanned["inventory"]["controlnets"]
+    assert "4x.pth" in scanned["inventory"]["upscalers"]
+    assert "wan.gguf" in scanned["inventory"]["diffusion_models"]
+    assert scanned["folders"]["checkpoints"]["exists"] is True
+    assert scanned["folders"]["text_encoders"]["hint"]
+
+
+def test_comfyui_config_assets_and_launch_stop(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.app.state.comfyui = reset_comfyui_manager()
+    portable = _portable_install(tmp_path / "ComfyUI_windows_portable")
+    extra = tmp_path / "extra-models"
+    _write_model(extra / "checkpoints", "extra.safetensors")
+
+    saved = client.post(
+        "/api/comfyui/config",
+        json={
+            "comfyui_dir": str(portable),
+            "comfyui_models_dir": str(extra),
+            "comfyui_url": "http://127.0.0.1:8188",
+        },
+    )
+    assert saved.status_code == 200
+    config = saved.json()
+    assert config["comfyui_dir"] == str(portable)
+    assert config["comfyui_models_dir"] == str(extra)
+    loaded = client.get("/api/comfyui/config")
+    assert loaded.status_code == 200
+    assert loaded.json()["comfyui_dir"] == str(portable)
+    assert "detected_installs" in loaded.json()
+    assert "recent_logs" in loaded.json()
+
+    assets = client.get("/api/comfyui/assets")
+    assert assets.status_code == 200
+    inventory = assets.json()
+    checkpoint_names = [item["name"] if isinstance(item, dict) else item for item in inventory["checkpoints"]]
+    assert "sd_xl_base_1.0.safetensors" in checkpoint_names
+    assert "extra.safetensors" in checkpoint_names
+    assert "detail_tweaker.safetensors" in inventory["loras"]
+    assert inventory["folders"]["vaes"]["count"] >= 1
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.pid = 4242
+            self.stdout = iter(["Starting ComfyUI\n", "To see the GUI go to http://127.0.0.1:8188\n"])
+            self._code = None
+
+        def poll(self):
+            return self._code
+
+        def terminate(self) -> None:
+            self._code = 0
+
+        def wait(self, timeout=None):
+            self._code = 0
+            return 0
+
+        def kill(self) -> None:
+            self._code = 1
+
+    launched: dict[str, object] = {}
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["kwargs"] = kwargs
+        return FakeProcess()
+
+    reachable = {"value": False}
+
+    def fake_reachable(url: str) -> bool:
+        return reachable["value"]
+
+    monkeypatch.setattr("local_agent.comfyui.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("local_agent.comfyui._url_reachable", fake_reachable)
+    monkeypatch.setattr(
+        "local_agent.comfyui.probe_comfyui",
+        lambda url=None: {
+            "ok": reachable["value"],
+            "connected": reachable["value"],
+            "base_url": "http://127.0.0.1:8188",
+            "checkpoints": [],
+            "diffusion_models": [],
+            "loras": [],
+            "vaes": [],
+            "clips": [],
+            "controlnets": [],
+            "upscalers": [],
+            "text_encoders": [],
+        },
+    )
+
+    started = client.post("/api/comfyui/launch", json={"wait_seconds": 0})
+    assert started.status_code == 200
+    body = started.json()
+    assert body["started"] is True
+    assert body["already_running"] is False
+    command = launched["command"]
+    assert isinstance(command, list)
+    assert "--listen" in command
+    assert "--port" in command
+    assert "--extra-model-paths-config" in command
+
+    reachable["value"] = True
+    again = client.post("/api/comfyui/launch", json={"wait_seconds": 0})
+    assert again.status_code == 200
+    assert again.json()["already_running"] is True
+
+    stopped = client.post("/api/comfyui/stop")
+    assert stopped.status_code == 200
+    assert stopped.json()["stopped"] is True
+    monkeypatch.undo()
+
+    caps = client.get("/api/reels/capabilities")
+    assert caps.status_code == 200
+    assert "comfyui" in caps.json()
+    status = client.get("/api/comfyui/status")
+    assert status.status_code == 200
+    assert "controlnets" in status.json()
+    assert "upscalers" in status.json()
+
