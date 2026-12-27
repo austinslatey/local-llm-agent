@@ -16,6 +16,36 @@ class RunRequest(BaseModel):
     mock: bool = False
     max_steps: int | None = None
     history: list[dict[str, str]] = Field(default_factory=list)
+    context_window: int | None = None
+    compact_at_tokens: int | None = None
+
+
+class ContextUsageRequest(BaseModel):
+    history: list[dict[str, str]] = Field(default_factory=list)
+    prompt: str = ""
+    context_window: int | None = None
+    compact_at_tokens: int | None = None
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+
+
+class GoogleClientRequest(BaseModel):
+    client_id: str = Field(..., min_length=1)
+    client_secret: str | None = None
+
+
+class ImapAccountRequest(BaseModel):
+    user: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+    host: str | None = None
+    port: int | None = None
+    folder: str | None = None
+    ssl: bool = True
+
+
+class PullModelRequest(BaseModel):
+    model: str = Field(..., min_length=1)
 
 
 class TaskCreateRequest(BaseModel):

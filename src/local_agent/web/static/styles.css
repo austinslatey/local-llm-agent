@@ -274,6 +274,195 @@ main {
   display: flex;
   flex-direction: column;
   min-height: 36rem;
+  position: relative;
+}
+
+.chat-head-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.context-popover {
+  position: absolute;
+  top: 3.4rem;
+  right: 1rem;
+  width: min(22rem, calc(100% - 2rem));
+  background: #11161d;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  padding: 0.85rem 0.9rem 0.95rem;
+  box-shadow: var(--shadow);
+  z-index: 8;
+}
+
+html[data-theme="light"] .context-popover {
+  background: #ffffff;
+}
+
+.context-use-head,
+.context-breakdown li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.context-use-head span,
+.context-window-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+}
+
+.context-meter {
+  position: relative;
+  height: 0.38rem;
+  background: var(--bg-soft);
+  border-radius: 999px;
+  margin: 0.55rem 0 0.75rem;
+}
+
+.context-meter-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.context-meter-tick {
+  position: absolute;
+  top: -0.18rem;
+  width: 2px;
+  height: 0.74rem;
+  background: var(--text);
+  left: 85%;
+}
+
+.context-breakdown {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.38rem;
+}
+
+.context-breakdown span:first-child {
+  width: 6.4rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.context-breakdown .bar {
+  flex: 1;
+  height: 0.32rem;
+  background: var(--bg-soft);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.context-breakdown .bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: color-mix(in srgb, var(--accent) 80%, white);
+}
+
+.context-breakdown em {
+  width: 2.6rem;
+  text-align: right;
+  font-style: normal;
+  font-size: 0.78rem;
+}
+
+.context-window-list {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0.35rem 0 0.45rem;
+}
+
+.context-window-list button {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.38rem 0.2rem;
+  cursor: pointer;
+  border-radius: 0.4rem;
+}
+
+.context-window-list button.is-active::after {
+  content: "✓";
+}
+
+.context-window-list button:hover,
+.context-window-list button.is-active {
+  background: var(--bg-soft);
+}
+
+.compact-pill {
+  align-self: center;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+#view-settings.is-active {
+  grid-template-columns: minmax(180px, 220px) 1fr;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  align-self: start;
+}
+
+.settings-link {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  border-radius: 0.7rem;
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-link.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+  font-weight: 650;
+}
+
+.settings-pane {
+  display: none;
+  gap: 1rem;
+}
+
+.settings-pane.is-active {
+  display: grid;
+}
+
+.settings-nested {
+  display: grid;
+  gap: 1rem;
+}
+
+.setup-steps {
+  margin: 0.4rem 0 0.9rem;
+  padding-left: 1.2rem;
+  color: var(--muted);
+}
+
+.imap-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
 }
 
 .update-button {
@@ -922,6 +1111,8 @@ main {
   .topbar,
   #view-studio.is-active,
   #view-workspace.is-active,
+  #view-settings.is-active,
+  .imap-grid,
   .split,
   .stat-grid,
   .hardware-stats {
