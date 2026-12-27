@@ -586,7 +586,7 @@ async function runAgent() {
 
 function renderUpdateModal(payload) {
   state.update = payload;
-  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.9";
+  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.10";
   const latest = payload.latest_version ? `v${String(payload.latest_version).replace(/^v/, "")}` : "—";
   $("app-version").textContent = current;
   $("update-current").textContent = current;
@@ -623,7 +623,7 @@ async function checkForUpdate({ open = false } = {}) {
     renderUpdateModal(payload);
   } catch (error) {
     renderUpdateModal({
-      current_version: "0.1.9",
+      current_version: "0.1.10",
       update_available: false,
       error: error.message,
     });
@@ -1163,7 +1163,13 @@ function showSettingsPane(name) {
   }
   if (name === "hardware") refreshHardware();
   if (name === "email") refreshEmailSettings();
-  if (name === "connections") refreshConnectionSettings();
+  if (name === "connections") {
+    refreshConnectionSettings();
+    if (window.ComfyLauncher) {
+      window.ComfyLauncher.refreshConfig().catch(() => null);
+      window.ComfyLauncher.refreshAssets().catch(() => null);
+    }
+  }
 }
 
 function bindEvents() {

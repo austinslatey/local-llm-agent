@@ -40,7 +40,7 @@
         <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
         <button id="update-button" class="btn btn-ghost update-button" type="button">
           Update
-          <span id="app-version" class="version-label">v0.1.9</span>
+          <span id="app-version" class="version-label">v0.1.10</span>
           <span id="update-badge" class="update-dot" hidden></span>
         </button>
         <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
@@ -57,7 +57,7 @@
         </div>
         <p id="update-status" class="lede">Checking GitHub Releases…</p>
         <dl class="meta-list">
-          <div><dt>Current</dt><dd id="update-current">v0.1.9</dd></div>
+          <div><dt>Current</dt><dd id="update-current">v0.1.10</dd></div>
           <div><dt>Latest</dt><dd id="update-latest">—</dd></div>
         </dl>
         <pre id="update-notes" class="report update-notes">Release notes appear here.</pre>
@@ -489,6 +489,34 @@
               </div>
               <p id="settings-update-status" class="lede">Software Update status appears here.</p>
             </section>
+            <section class="panel" id="comfy-launcher-card">
+              <div class="panel-head">
+                <h2>ComfyUI Launcher &amp; Model Paths</h2>
+                <span id="comfy-launcher-badge" class="badge badge-muted">Stopped</span>
+              </div>
+              <p class="lede">Point the studio at your existing ComfyUI install and optional extra models folder. Launch scans checkpoints, LoRAs, VAEs, ControlNets, and upscalers into Image Studio and Reels.</p>
+              <label class="stack">
+                <span>ComfyUI Install Path</span>
+                <input id="comfy-install-path" type="text" placeholder="C:\ComfyUI_windows_portable" spellcheck="false" />
+              </label>
+              <label class="stack">
+                <span>Extra Models Root Folder</span>
+                <input id="comfy-models-path" type="text" placeholder="Optional folder with checkpoints, loras, vae…" spellcheck="false" />
+              </label>
+              <div class="action-row">
+                <button id="comfy-launch" class="btn btn-primary" type="button">Launch ComfyUI</button>
+                <button id="comfy-stop" class="btn btn-secondary" type="button">Stop ComfyUI</button>
+                <button id="comfy-rescan" class="btn btn-ghost" type="button">Rescan Models</button>
+                <button id="comfy-save-paths" class="btn btn-ghost" type="button">Save Paths</button>
+              </div>
+              <details id="comfy-log-drawer" class="comfy-log-drawer">
+                <summary>Startup log</summary>
+                <pre id="comfy-startup-log" class="report comfy-startup-log">ComfyUI has not been launched from this app yet.</pre>
+              </details>
+              <div id="comfy-assets-summary" class="comfy-assets-summary">
+                <div class="empty-state">Detected assets appear after a scan.</div>
+              </div>
+            </section>
           </div>
         </div>
       </section>
@@ -502,7 +530,8 @@
                 <span>ComfyUI URL</span>
                 <input id="comfy-url" type="url" value="http://127.0.0.1:8188" spellcheck="false" />
               </label>
-              <button id="comfy-refresh" class="btn btn-ghost" type="button">Refresh Models</button>
+              <button id="comfy-refresh" class="btn btn-ghost" type="button">Rescan Models</button>
+              <button id="image-comfy-launch" class="btn btn-secondary" type="button">Launch ComfyUI</button>
             </div>
             <div class="image-studio-presets">
               <div class="preset-group">
@@ -633,6 +662,11 @@
           </div>
           <p class="lede">Write a hook, body, and CTA, pick 15–45 seconds, and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
           <div id="reels-engine-pills" class="reels-pills"></div>
+          <div class="reels-comfy-actions">
+            <span id="reels-comfy-badge" class="badge badge-muted">ComfyUI checking…</span>
+            <button id="reels-comfy-launch" class="btn btn-secondary" type="button">Launch ComfyUI</button>
+            <button id="reels-comfy-rescan" class="btn btn-ghost" type="button">Rescan Models</button>
+          </div>
           <label class="stack">
             <span>Hook</span>
             <textarea id="reels-hook" rows="3" placeholder="Stop the scroll in the first sentence…"></textarea>
@@ -694,6 +728,14 @@
                 <option value="">Auto checkpoint</option>
               </select>
             </label>
+            <label class="stack reels-llm-field">
+              <span>Local LLM (Prompt Enhancer)</span>
+              <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
+                <option value="auto">Auto (active local LLM)</option>
+                <option value="off">Off (use script as-is)</option>
+              </select>
+              <small class="lede">Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.</small>
+            </label>
           </div>
           <div class="action-row">
             <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
@@ -754,6 +796,7 @@
       </section>
     </main>
     <script src="/static/app.js"></script>
+    <script src="/static/comfyui.js"></script>
     <script src="/static/studio.js"></script>
     <script src="/static/reels.js"></script>
   </body>

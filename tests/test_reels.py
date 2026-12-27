@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from local_agent.config import load_settings
 from local_agent.reels.models import ReelPlan, ReelRequest, ReelSegment
@@ -129,6 +129,30 @@ def test_kinetic_engine_writes_vertical_png(tmp_path: Path) -> None:
         assert image.mode == "RGB"
     frame = render_kinetic_frame(plan.segments[1], tone="calm")
     assert frame.size == (1080, 1920)
+
+
+def test_kinetic_frames_omit_beat_numbers_and_debug_badges(monkeypatch: pytest.MonkeyPatch) -> None:
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def capture(self, xy, text, *args, **kwargs):  # noqa: ANN001
+        drawn.append(str(text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
+    plan = plan_reel_heuristic(ReelRequest(script=SCRIPT, duration_seconds=15))
+    for segment in plan.segments:
+        frame = render_kinetic_frame(segment, tone=plan.tone)
+        assert frame.size == (FRAME_WIDTH, FRAME_HEIGHT)
+        assert frame.mode == "RGB"
+    blob = " ".join(drawn).upper()
+    assert "BEAT 1" not in blob
+    assert "BEAT 2" not in blob
+    assert "BEAT 01" not in blob
+    assert "HOOK" not in blob
+    assert "STEP" not in blob
+    assert "LOCAL REEL" not in blob
+    assert drawn == []
 
 
 def test_silent_tts_realigns_caption_timestamps(tmp_path: Path) -> None:
@@ -263,7 +287,12 @@ def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     html = client.get("/").text
     assert "Reels Generator" in html
     assert 'id="reels-hook"' in html
+    assert 'id="reels-llm-model"' in html
+    assert "Local LLM (Prompt Enhancer)" in html
+    assert "Auto (active local LLM)" in html
+    assert "Off (use script as-is)" in html
     assert client.get("/static/reels.js").status_code == 200
+    assert "llm_model" in client.get("/static/reels.js").text
 
 
 def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
@@ -299,6 +328,58 @@ def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
     assert any(item["job_id"] == job_id for item in history["jobs"])
     deleted = client.delete(f"/api/reels/jobs/{job_id}")
     assert deleted.status_code == 200
+
+
+def test_llm_model_off_uses_heuristic_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = {"count": 0}
+
+    def boom(*_args, **_kwargs):
+        called["count"] += 1
+        raise AssertionError("LLM planner should stay off")
+
+    monkeypatch.setattr("local_agent.reels.planner._plan_with_llm", boom)
+    from local_agent.config import load_settings
+    from local_agent.reels.planner import plan_reel
+
+    settings = load_settings()
+    plan = plan_reel(ReelRequest(script=SCRIPT, duration_seconds=15, llm_model="off"), settings)
+    assert plan.planner_source == "heuristic"
+    assert called["count"] == 0
+    assert plan.segments[0].text.startswith("Stop scrolling")
+
+
+def test_llm_model_selection_is_passed_to_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, str] = {}
+
+    def fake_complete(settings, request):
+        captured["model"] = settings.model
+        captured["llm_model"] = request.llm_model
+        return None
+
+    monkeypatch.setattr("local_agent.reels.planner._llm_complete", fake_complete)
+    from local_agent.config import load_settings
+    from local_agent.reels.pipeline import _settings_for_request
+    from local_agent.reels.planner import _selected_llm_model, plan_reel
+
+    settings = load_settings(model="qwen2.5:7b")
+    request = ReelRequest(script=SCRIPT, duration_seconds=15, llm_model="mistral:latest")
+    plan = plan_reel(request, settings)
+    assert captured["llm_model"] == "mistral:latest"
+    assert _selected_llm_model(request, settings) == "mistral:latest"
+    assert plan.planner_source == "heuristic"
+    overridden = _settings_for_request(settings, request)
+    assert overridden.model == "mistral:latest"
+
+
+def test_reels_plan_accepts_llm_model(client: TestClient) -> None:
+    response = client.post(
+        "/api/reels/plan",
+        json={"script": SCRIPT, "duration_seconds": 15, "llm_model": "off"},
+    )
+    assert response.status_code == 200
+    plan = response.json()["plan"]
+    assert plan["planner_source"] == "heuristic"
+    assert plan["segments"][0]["is_hook"] is True
 
 
 def test_reels_rejects_empty_script(client: TestClient) -> None:

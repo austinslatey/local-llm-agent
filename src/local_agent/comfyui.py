@@ -2,23 +2,73 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
 import re
+import subprocess
+import sys
+import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from local_agent.config import user_data_dir
 from local_agent.tracing import timestamp_slug, utc_now
 
 DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188"
 OFFLINE_HINT = "Start ComfyUI on http://127.0.0.1:8188 or enter your ComfyUI URL above"
 PROBE_TIMEOUT = httpx.Timeout(3.0)
+CREATE_NO_WINDOW = 0x08000000
+LOG_LINE_LIMIT = 80
+LAUNCH_WAIT_SECONDS = 25.0
+MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".gguf", ".bin"}
+ASSET_FOLDERS: dict[str, tuple[str, ...]] = {
+    "checkpoints": ("checkpoints",),
+    "diffusion_models": ("diffusion_models", "unet"),
+    "loras": ("loras",),
+    "vaes": ("vae",),
+    "controlnets": ("controlnet",),
+    "upscalers": ("upscale_models",),
+    "text_encoders": ("clip", "text_encoders"),
+}
+EXTRA_PATH_KEYS = (
+    "checkpoints",
+    "diffusion_models",
+    "unet",
+    "loras",
+    "vae",
+    "controlnet",
+    "upscale_models",
+    "clip",
+    "text_encoders",
+    "embeddings",
+    "clip_vision",
+)
+EXPECTED_FOLDER_HINTS = {
+    "checkpoints": "models/checkpoints",
+    "diffusion_models": "models/diffusion_models or models/unet",
+    "loras": "models/loras",
+    "vaes": "models/vae",
+    "controlnets": "models/controlnet",
+    "upscalers": "models/upscale_models",
+    "text_encoders": "models/clip or models/text_encoders",
+}
+ASSET_LABELS = {
+    "checkpoints": "checkpoints",
+    "diffusion_models": "diffusion models",
+    "loras": "LoRAs",
+    "vaes": "VAEs",
+    "controlnets": "ControlNets",
+    "upscalers": "upscalers",
+    "text_encoders": "CLIP / text encoders",
+}
 GENERATE_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=30.0, pool=5.0)
 POLL_INTERVAL_SECONDS = 0.4
 DEFAULT_POLL_TIMEOUT_SECONDS = 600.0
@@ -49,8 +99,13 @@ class ComfyUIError(RuntimeError):
 
 
 def resolve_comfyui_url(url: str | None = None) -> str:
-    """Return a normalized ComfyUI base URL from the request, env, or default."""
-    raw = (url or os.getenv("COMFYUI_BASE_URL") or DEFAULT_COMFYUI_URL).strip().rstrip("/")
+    """Return a normalized ComfyUI base URL from the request, env, saved config, or default."""
+    saved = ""
+    try:
+        saved = str(load_comfyui_config().get("comfyui_url") or "")
+    except Exception:  # noqa: BLE001 - URL resolution must stay available during config errors
+        saved = ""
+    raw = (url or os.getenv("COMFYUI_BASE_URL") or saved or DEFAULT_COMFYUI_URL).strip().rstrip("/")
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("ComfyUI URL must be an http(s) address such as http://127.0.0.1:8188.")
@@ -98,6 +153,9 @@ def probe_comfyui(base_url: str | None = None) -> dict[str, Any]:
         "schedulers": list(DEFAULT_SCHEDULERS),
         "vaes": [],
         "clips": [],
+        "controlnets": [],
+        "upscalers": [],
+        "text_encoders": [],
         "error": None,
         "hint": None,
     }
@@ -125,6 +183,12 @@ def probe_comfyui(base_url: str | None = None) -> dict[str, Any]:
     clips = _combo_values(object_info, "CLIPLoader", "clip_name")
     if not clips:
         clips = _combo_values(object_info, "DualCLIPLoader", "clip_name1")
+    extra_clips = _combo_values(object_info, "DualCLIPLoader", "clip_name2")
+    for name in extra_clips:
+        if name not in clips:
+            clips.append(name)
+    controlnets = _combo_values(object_info, "ControlNetLoader", "control_net_name")
+    upscalers = _combo_values(object_info, "UpscaleModelLoader", "model_name")
 
     result.update(
         {
@@ -137,6 +201,9 @@ def probe_comfyui(base_url: str | None = None) -> dict[str, Any]:
             "schedulers": schedulers,
             "vaes": vaes,
             "clips": clips,
+            "controlnets": controlnets,
+            "upscalers": upscalers,
+            "text_encoders": clips,
         }
     )
     if not checkpoints and not diffusion:
@@ -470,6 +537,9 @@ def _offline_status(base_url: str, error: str) -> dict[str, Any]:
         "schedulers": list(DEFAULT_SCHEDULERS),
         "vaes": [],
         "clips": [],
+        "controlnets": [],
+        "upscalers": [],
+        "text_encoders": [],
         "error": error,
         "hint": OFFLINE_HINT,
     }
@@ -503,6 +573,8 @@ def _fetch_object_info(client: httpx.Client, base_url: str) -> dict[str, Any]:
         "DualCLIPLoader",
         "LoraLoaderModelOnly",
         "CheckpointLoader",
+        "ControlNetLoader",
+        "UpscaleModelLoader",
     ):
         targeted = client.get(f"{base_url}/object_info/{node}")
         if targeted.status_code >= 400:
@@ -830,3 +902,577 @@ def _format_queue_error(payload: dict[str, Any]) -> str:
     if node_errors:
         return f"{message} ({json.dumps(node_errors, ensure_ascii=False)[:400]})"
     return str(message)
+
+
+def studio_config_path() -> Path:
+    """Return the persisted studio settings JSON path."""
+    return user_data_dir() / "studio_config.json"
+
+
+def extra_model_paths_file() -> Path:
+    """Return the generated extra_model_paths.yaml path in app data."""
+    return user_data_dir() / "extra_model_paths.yaml"
+
+
+def load_studio_config() -> dict[str, Any]:
+    path = studio_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def save_studio_config(updates: dict[str, Any]) -> dict[str, Any]:
+    payload = load_studio_config()
+    payload.update({key: value for key, value in updates.items() if value is not None})
+    path = studio_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return payload
+
+
+def load_comfyui_config() -> dict[str, Any]:
+    stored = load_studio_config().get("comfyui")
+    return stored if isinstance(stored, dict) else {}
+
+
+def save_comfyui_config(
+    *,
+    comfyui_dir: str | None = None,
+    comfyui_models_dir: str | None = None,
+    comfyui_url: str | None = None,
+    comfyui_extra_args: str | list[str] | None = None,
+) -> dict[str, Any]:
+    current = load_comfyui_config()
+    if comfyui_dir is not None:
+        current["comfyui_dir"] = str(comfyui_dir).strip()
+    if comfyui_models_dir is not None:
+        current["comfyui_models_dir"] = str(comfyui_models_dir).strip()
+    if comfyui_url is not None:
+        current["comfyui_url"] = str(comfyui_url).strip() or DEFAULT_COMFYUI_URL
+    if comfyui_extra_args is not None:
+        current["comfyui_extra_args"] = comfyui_extra_args
+    save_studio_config({"comfyui": current})
+    models_dir = str(current.get("comfyui_models_dir") or "").strip()
+    if models_dir:
+        write_extra_model_paths(Path(models_dir).expanduser())
+    return current
+
+
+def candidate_comfyui_dirs() -> list[Path]:
+    """Return common Windows and POSIX ComfyUI install locations."""
+    home = Path.home()
+    local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+    raw = [
+        os.environ.get("COMFYUI_DIR") or "",
+        r"C:\ComfyUI_windows_portable",
+        r"C:\ComfyUI",
+        r"D:\ComfyUI_windows_portable",
+        r"D:\ComfyUI",
+        str(home / "ComfyUI_windows_portable"),
+        str(home / "ComfyUI"),
+        str(home / "Desktop" / "ComfyUI_windows_portable"),
+        str(home / "Documents" / "ComfyUI"),
+        str(local_app / "Programs" / "@comfyorgcomfyui-electron" / "resources" / "ComfyUI"),
+        str(home / "comfyui"),
+        "/opt/ComfyUI",
+    ]
+    seen: set[str] = set()
+    paths: list[Path] = []
+    for item in raw:
+        cleaned = str(item or "").strip()
+        if not cleaned:
+            continue
+        path = Path(cleaned).expanduser()
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(path)
+    return paths
+
+
+def detect_comfyui_installs() -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for candidate in candidate_comfyui_dirs():
+        resolved = resolve_comfyui_install(candidate)
+        if not resolved:
+            continue
+        key = str(resolved["root"])
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(resolved)
+    return found
+
+
+def resolve_comfyui_install(path: str | Path | None) -> dict[str, Any] | None:
+    """Resolve a ComfyUI root, portable bundle, or inner ComfyUI folder."""
+    if not path:
+        return None
+    root = Path(path).expanduser()
+    if not root.exists():
+        return None
+    layouts = [
+        (root / "ComfyUI" / "main.py", root, root / "ComfyUI"),
+        (root / "main.py", root, root),
+        (root.parent / "main.py", root.parent, root.parent),
+    ]
+    for main_py, install_root, comfy_root in layouts:
+        if not main_py.is_file():
+            continue
+        python = _detect_python(install_root, comfy_root)
+        models_dir = comfy_root / "models"
+        return {
+            "root": str(install_root.resolve()),
+            "comfy_root": str(comfy_root.resolve()),
+            "main_py": str(main_py.resolve()),
+            "python": str(python) if python else sys.executable,
+            "models_dir": str(models_dir),
+            "kind": _install_kind(install_root, python),
+        }
+    return None
+
+
+def write_extra_model_paths(models_dir: Path, dest: Path | None = None) -> Path:
+    """Write a ComfyUI extra_model_paths.yaml mapping an external models root."""
+    target = dest or extra_model_paths_file()
+    base = models_dir.expanduser().resolve()
+    lines = [
+        "local_llm_agent:",
+        f"    base_path: {_yaml_scalar(base.as_posix())}",
+    ]
+    for key in EXTRA_PATH_KEYS:
+        lines.append(f"    {key}: {key}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
+
+
+def scan_disk_assets(
+    *,
+    comfyui_dir: str | Path | None = None,
+    models_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Scan ComfyUI and extra model folders even before ComfyUI is launched."""
+    roots = _model_roots(comfyui_dir=comfyui_dir, models_dir=models_dir)
+    folders: dict[str, Any] = {}
+    inventory: dict[str, list[str]] = {key: [] for key in ASSET_FOLDERS}
+    missing_hints: list[str] = []
+    for category, names in ASSET_FOLDERS.items():
+        entries: list[dict[str, Any]] = []
+        models: list[str] = []
+        exists_any = False
+        for root in roots:
+            for folder_name in names:
+                folder = root / folder_name
+                exists = folder.is_dir()
+                exists_any = exists_any or exists
+                found = _scan_model_files(folder) if exists else []
+                entries.append(
+                    {
+                        "path": str(folder),
+                        "exists": exists,
+                        "count": len(found),
+                        "models": found,
+                    }
+                )
+                for name in found:
+                    if name not in models:
+                        models.append(name)
+        inventory[category] = models
+        hint = None
+        if not exists_any or not models:
+            expected = EXPECTED_FOLDER_HINTS[category]
+            hint = f"No {ASSET_LABELS[category]} found. Expected folder: {expected}"
+            missing_hints.append(hint)
+        folders[category] = {
+            "exists": exists_any,
+            "count": len(models),
+            "models": models,
+            "paths": entries,
+            "hint": hint,
+            "expected": EXPECTED_FOLDER_HINTS[category],
+        }
+    return {
+        "roots": [str(path) for path in roots],
+        "folders": folders,
+        "inventory": inventory,
+        "missing_hints": missing_hints,
+    }
+
+
+def scan_comfy_assets(base_url: str | None = None) -> dict[str, Any]:
+    """Return live ComfyUI catalog data plus a direct disk scan."""
+    config = load_comfyui_config()
+    catalog = probe_comfyui(base_url or config.get("comfyui_url"))
+    disk = scan_disk_assets(
+        comfyui_dir=config.get("comfyui_dir"),
+        models_dir=config.get("comfyui_models_dir"),
+    )
+    live = {
+        "checkpoints": _model_names(catalog.get("checkpoints")),
+        "diffusion_models": _model_names(catalog.get("diffusion_models")),
+        "loras": _model_names(catalog.get("loras")),
+        "vaes": _model_names(catalog.get("vaes")),
+        "controlnets": _model_names(catalog.get("controlnets")),
+        "upscalers": _model_names(catalog.get("upscalers")),
+        "text_encoders": _model_names(catalog.get("text_encoders") or catalog.get("clips")),
+    }
+    merged: dict[str, list[str]] = {}
+    for key in ASSET_FOLDERS:
+        names: list[str] = []
+        for name in [*(live.get(key) or []), *(disk["inventory"].get(key) or [])]:
+            if name and name not in names:
+                names.append(name)
+        merged[key] = names
+    return {
+        "ok": True,
+        "connected": bool(catalog.get("connected")),
+        "base_url": catalog.get("base_url"),
+        "live": live,
+        "disk": disk,
+        "checkpoints": tagged_models(merged["checkpoints"]),
+        "diffusion_models": tagged_models(merged["diffusion_models"]),
+        "loras": merged["loras"],
+        "vaes": merged["vaes"],
+        "controlnets": merged["controlnets"],
+        "upscalers": merged["upscalers"],
+        "text_encoders": merged["text_encoders"],
+        "clips": merged["text_encoders"],
+        "folders": disk["folders"],
+        "missing_hints": disk["missing_hints"],
+        "hint": catalog.get("hint"),
+        "error": catalog.get("error"),
+    }
+
+
+class ComfyUIManager:
+    """Detect, configure, launch, and stop a local ComfyUI process."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen[str] | None = None
+        self._logs: deque[str] = deque(maxlen=LOG_LINE_LIMIT)
+        self._reader: threading.Thread | None = None
+        self._started_by_app = False
+
+    def config_payload(self) -> dict[str, Any]:
+        saved = load_comfyui_config()
+        detected = detect_comfyui_installs()
+        comfyui_dir = str(saved.get("comfyui_dir") or "")
+        if not comfyui_dir and detected:
+            comfyui_dir = str(detected[0]["root"])
+        url = str(saved.get("comfyui_url") or os.getenv("COMFYUI_BASE_URL") or DEFAULT_COMFYUI_URL)
+        reachable = _url_reachable(url)
+        managed = self.managed_running()
+        status = "running" if reachable else ("starting" if managed else "stopped")
+        return {
+            "ok": True,
+            "comfyui_dir": comfyui_dir,
+            "comfyui_models_dir": str(saved.get("comfyui_models_dir") or ""),
+            "comfyui_url": url,
+            "comfyui_extra_args": saved.get("comfyui_extra_args") or "",
+            "detected_installs": detected,
+            "managed_running": managed,
+            "reachable": reachable,
+            "status": status,
+            "pid": self._process.pid if managed and self._process is not None else None,
+            "recent_logs": self.recent_logs(),
+            "extra_model_paths": str(extra_model_paths_file()) if extra_model_paths_file().is_file() else None,
+        }
+
+    def recent_logs(self) -> list[str]:
+        with self._lock:
+            return list(self._logs)
+
+    def managed_running(self) -> bool:
+        process = self._process
+        return bool(self._started_by_app and process is not None and process.poll() is None)
+
+    def launch(
+        self,
+        comfyui_dir: str | None = None,
+        models_dir: str | None = None,
+        extra_args: str | list[str] | None = None,
+        *,
+        wait_seconds: float = LAUNCH_WAIT_SECONDS,
+    ) -> dict[str, Any]:
+        if any(value is not None for value in (comfyui_dir, models_dir, extra_args)):
+            saved = save_comfyui_config(
+                comfyui_dir=comfyui_dir,
+                comfyui_models_dir=models_dir,
+                comfyui_extra_args=extra_args,
+            )
+        else:
+            saved = load_comfyui_config()
+        url = str(saved.get("comfyui_url") or DEFAULT_COMFYUI_URL)
+        if _url_reachable(url):
+            payload = self.config_payload()
+            payload.update({"already_running": True, "started": False, "ready": True})
+            return payload
+
+        install = resolve_comfyui_install(saved.get("comfyui_dir")) or (
+            detect_comfyui_installs()[0] if detect_comfyui_installs() else None
+        )
+        if not install:
+            raise ComfyUIError(
+                "Could not find a ComfyUI install. Set the ComfyUI folder in Settings → Connections & Updates."
+            )
+        if not saved.get("comfyui_dir"):
+            save_comfyui_config(comfyui_dir=str(install["root"]))
+
+        extra_config = None
+        models_root = str(saved.get("comfyui_models_dir") or models_dir or "").strip()
+        if models_root:
+            extra_config = write_extra_model_paths(Path(models_root))
+
+        host, port = _listen_target(url)
+        command = [
+            str(install["python"]),
+            str(install["main_py"]),
+            "--listen",
+            host,
+            "--port",
+            str(port),
+        ]
+        if extra_config is not None:
+            command.extend(["--extra-model-paths-config", str(extra_config)])
+        command.extend(_split_extra_args(extra_args if extra_args is not None else saved.get("comfyui_extra_args")))
+
+        kwargs: dict[str, Any] = {
+            "cwd": str(Path(install["main_py"]).parent),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        with self._lock:
+            if self.managed_running():
+                payload = self.config_payload()
+                payload.update({"already_running": True, "started": False, "ready": _url_reachable(url)})
+                return payload
+            self._logs.clear()
+            self._append_log(f"Launching: {' '.join(command)}")
+            process = subprocess.Popen(command, **kwargs)
+            self._process = process
+            self._started_by_app = True
+            self._reader = threading.Thread(target=self._read_logs, args=(process,), daemon=True)
+            self._reader.start()
+
+        ready = _wait_until_ready(url, timeout=wait_seconds, process=self._process)
+        payload = self.config_payload()
+        payload.update(
+            {
+                "already_running": False,
+                "started": True,
+                "ready": ready,
+                "command": command,
+            }
+        )
+        if not ready and self._process is not None and self._process.poll() is not None:
+            payload["ok"] = False
+            payload["error"] = "ComfyUI exited during startup. Check the startup log."
+        return payload
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            process = self._process
+            started = self._started_by_app
+        if not started or process is None:
+            payload = self.config_payload()
+            payload.update({"stopped": False, "reason": "ComfyUI was not launched by this app."})
+            return payload
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=4)
+        with self._lock:
+            self._append_log("ComfyUI stopped.")
+            self._process = None
+            self._started_by_app = False
+        payload = self.config_payload()
+        payload.update({"stopped": True})
+        return payload
+
+    def _read_logs(self, process: subprocess.Popen[str]) -> None:
+        stream = process.stdout
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                self._append_log(line.rstrip("\n"))
+        except Exception:  # noqa: BLE001 - log reader must not crash the UI process
+            return
+
+    def _append_log(self, line: str) -> None:
+        text = (line or "").rstrip()
+        if not text:
+            return
+        with self._lock:
+            self._logs.append(text)
+
+
+_MANAGER: ComfyUIManager | None = None
+
+
+def get_comfyui_manager() -> ComfyUIManager:
+    global _MANAGER
+    if _MANAGER is None:
+        _MANAGER = ComfyUIManager()
+    return _MANAGER
+
+
+def reset_comfyui_manager() -> ComfyUIManager:
+    """Replace the process-wide manager. Used by tests."""
+    global _MANAGER
+    if _MANAGER is not None:
+        with contextlib.suppress(Exception):
+            _MANAGER.stop()
+    _MANAGER = ComfyUIManager()
+    return _MANAGER
+
+
+def _detect_python(install_root: Path, comfy_root: Path) -> Path | None:
+    candidates = [
+        install_root / "python_embeded" / "python.exe",
+        install_root / "python_embedded" / "python.exe",
+        comfy_root / "venv" / "Scripts" / "python.exe",
+        comfy_root / ".venv" / "Scripts" / "python.exe",
+        install_root / "venv" / "Scripts" / "python.exe",
+        install_root / ".venv" / "Scripts" / "python.exe",
+        comfy_root / "venv" / "bin" / "python",
+        comfy_root / ".venv" / "bin" / "python",
+        install_root / "venv" / "bin" / "python",
+        install_root / ".venv" / "bin" / "python",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    if (comfy_root / "main.py").is_file() or (install_root / "main.py").is_file():
+        return Path(sys.executable)
+    return None
+
+
+def _install_kind(install_root: Path, python: Path | None) -> str:
+    if (install_root / "python_embeded" / "python.exe").is_file() or (
+        install_root / "python_embedded" / "python.exe"
+    ).is_file():
+        return "portable"
+    if python and "venv" in str(python).replace("\\", "/"):
+        return "venv"
+    return "system"
+
+
+def _model_roots(
+    *,
+    comfyui_dir: str | Path | None,
+    models_dir: str | Path | None,
+) -> list[Path]:
+    roots: list[Path] = []
+    install = resolve_comfyui_install(comfyui_dir) if comfyui_dir else None
+    if install:
+        roots.append(Path(install["models_dir"]))
+    elif not comfyui_dir:
+        detected = detect_comfyui_installs()
+        if detected:
+            roots.append(Path(detected[0]["models_dir"]))
+    extra = Path(models_dir).expanduser() if models_dir else None
+    if extra:
+        if (extra / "models").is_dir() and not any((extra / name).is_dir() for name in EXTRA_PATH_KEYS):
+            extra = extra / "models"
+        roots.append(extra)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        key = str(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(root)
+    return unique
+
+
+def _scan_model_files(folder: Path) -> list[str]:
+    names: list[str] = []
+    if not folder.is_dir():
+        return names
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in MODEL_EXTENSIONS:
+            continue
+        relative = path.relative_to(folder).as_posix()
+        names.append(relative)
+    return names
+
+
+def _model_names(values: Any) -> list[str]:
+    names: list[str] = []
+    for item in values or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        text = str(name or "").strip()
+        if text and text not in names:
+            names.append(text)
+    return names
+
+
+def _yaml_scalar(value: str) -> str:
+    if re.search(r"[:#{}[\],&*?|<>=!%@`]", value) or " " in value or "\\" in value:
+        escaped = value.replace("'", "''")
+        return f"'{escaped}'"
+    return value
+
+
+def _split_extra_args(value: str | list[str] | None) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item).strip()]
+    return [part for part in str(value).split() if part]
+
+
+def _listen_target(url: str) -> tuple[str, int]:
+    parsed = urlparse(resolve_comfyui_url(url))
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 8188
+    return host, int(port)
+
+
+def _url_reachable(url: str) -> bool:
+    try:
+        resolved = resolve_comfyui_url(url)
+    except ValueError:
+        return False
+    try:
+        with httpx.Client(timeout=PROBE_TIMEOUT) as client:
+            return _probe_reachable(client, resolved)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _wait_until_ready(
+    url: str,
+    *,
+    timeout: float,
+    process: subprocess.Popen[str] | None,
+) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            return False
+        if _url_reachable(url):
+            catalog = probe_comfyui(url)
+            if catalog.get("connected"):
+                return True
+        time.sleep(0.4)
+    return _url_reachable(url)
