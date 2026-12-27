@@ -34,7 +34,7 @@ flowchart LR
     Evals --> Reports["runs/evals/*_report.md"]
 ```
 
-The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured. Image Studio talks to a local ComfyUI server over HTTP and writes finished images under `runs/images/`.
+The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured. Image Studio talks to a local ComfyUI server over HTTP and writes finished images under `runs/images/`. Reels Generator turns a script into a 9:16 MP4 with local TTS, kinetic or ComfyUI frames, captions, and music.
 
 ## Quickstart
 
@@ -228,6 +228,7 @@ Six views cover the portfolio demo:
 4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
 5. **Hardware & Models** — detected CPU/RAM/GPU/disk, a top pick for this machine, and ranked local model recommendations with `ollama pull` commands.
 6. **Image Studio** — generate and edit images with a local ComfyUI install, using the checkpoints, diffusion models, and LoRAs already on disk.
+7. **Reels Generator** — paste a script, choose 15–45 seconds, and export a vertical TikTok/Reels/Shorts MP4.
 
 ### Image Studio (ComfyUI)
 
@@ -253,6 +254,20 @@ You can also paste a different ComfyUI URL in the Image Studio bar and click **R
 - Results are saved under `runs/images/` with a JSON sidecar for prompt, model, LoRAs, seed, and denoise.
 
 If ComfyUI is offline, Image Studio shows: start ComfyUI on `http://127.0.0.1:8188` or enter your ComfyUI URL.
+
+### Reels Generator
+
+Open **Reels Generator**, paste a script, set the duration slider (15–45 seconds, default 30), and click **Generate Reel**. The pipeline plans a 2–3 second hook plus fast visual beats, synthesizes a voiceover, builds 1080×1920 frames, mixes a music bed, burns captions, and writes `<workspace>/reels/<job_id>/reel.mp4`.
+
+Local setup:
+
+- **FFmpeg** is required for the final MP4. Install it and keep `ffmpeg` on PATH. Windows builds: [gyan.dev FFmpeg](https://www.gyan.dev/ffmpeg/builds/).
+- **Voiceover** prefers local engines: Piper (`piper` on PATH plus `PIPER_VOICE_MODEL`), then Windows SAPI / macOS `say` / `espeak-ng` / `pyttsx3`. `edge-tts` is optional and labeled **Online · Free**; it is used only when selected. If no speech engine is present, a timed silent track still lets rendering finish.
+- **Visuals** use ComfyUI when it is running (9:16 frames, then scaled to 1080×1920). Otherwise the built-in kinetic engine draws offline Pillow frames, so the tab works with no GPU.
+- **Planner** asks the current Ollama / LM Studio model for a timed breakdown and falls back to a deterministic splitter if the local LLM is offline.
+- Drop custom `.wav` / `.mp3` beds into `<workspace>/reels/music/<mood>/` (`upbeat`, `lofi`, `cinematic`, `hype`) to replace the procedural soundtrack.
+
+Engines are modular (`TTSEngine`, `VisualEngine`) so a later voice or renderer can be swapped without changing the UI.
 
 The desktop Chat tab always talks to your live local model. Mock mode stays on the CLI (`local-agent run --mock`, `local-agent eval --mock`) and in pytest.
 
@@ -357,6 +372,7 @@ Use this as a 2–3 minute portfolio recording script:
 8. Open **Settings → Hardware & Models**, refresh the spec cards, and show the top pick plus Install / `ollama pull`. You can also run `local-agent hardware`.
 9. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
 10. If ComfyUI is running, open **Image Studio**, refresh models, generate an image, then drag it back in as a source and edit it.
+11. Open **Reels Generator**, paste a short script, preview segments, generate a 15–30s reel, and download the MP4.
 
 ## License
 
