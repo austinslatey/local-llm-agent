@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,7 @@ from local_agent.updater import (
     CREATE_NO_WINDOW,
     UpdateCheckResult,
     check_for_update,
+    clean_relaunch_env,
     download_and_stage_update,
     is_newer_version,
     launch_windows_updater,
@@ -152,6 +154,80 @@ def test_download_and_stage_update_rejects_bad_checksum(
     assert not (tmp_path / "LocalLLMAgent.exe.update").exists()
 
 
+def test_clean_relaunch_env_strips_pyinstaller_vars_and_meipass_path() -> None:
+    meipass = os.path.join(os.sep, "tmp", "_MEI00008d282")
+    other = os.path.join(os.sep, "usr", "bin")
+    cleaned = clean_relaunch_env(
+        {
+            "_MEIPASS2": meipass,
+            "_PYI_APPLICATION_HOME_DIR": meipass,
+            "_PYI_ARCHIVE_FILE": os.path.join(os.sep, "apps", "LocalLLMAgent.exe"),
+            "_PYI_PARENT_PROCESS_LEVEL": "1",
+            "_PYI_SPLASH_IPC": "42",
+            "_PYI_FUTURE_FLAG": "keep-out",
+            "PYTHONHOME": meipass,
+            "PYTHONPATH": meipass,
+            "TCL_LIBRARY": os.path.join(meipass, "_tcl_data"),
+            "TK_LIBRARY": os.path.join(meipass, "_tk_data"),
+            "PATH": os.pathsep.join([meipass, other, os.path.join(os.sep, "bin")]),
+            "KEEP_ME": "yes",
+        },
+        meipass=meipass,
+    )
+    assert "_MEIPASS2" not in cleaned
+    assert "_PYI_APPLICATION_HOME_DIR" not in cleaned
+    assert "_PYI_ARCHIVE_FILE" not in cleaned
+    assert "_PYI_PARENT_PROCESS_LEVEL" not in cleaned
+    assert "_PYI_SPLASH_IPC" not in cleaned
+    assert "_PYI_FUTURE_FLAG" not in cleaned
+    assert "PYTHONHOME" not in cleaned
+    assert "PYTHONPATH" not in cleaned
+    assert "TCL_LIBRARY" not in cleaned
+    assert "TK_LIBRARY" not in cleaned
+    assert meipass not in cleaned["PATH"].split(os.pathsep)
+    assert other in cleaned["PATH"].split(os.pathsep)
+    assert cleaned["KEEP_ME"] == "yes"
+    assert cleaned["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_clean_relaunch_env_strips_path_key_and_uses_sys_meipass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    meipass = "/tmp/_MEIabc123"
+    monkeypatch.setattr("local_agent.updater.sys._MEIPASS", meipass, raising=False)
+    cleaned = clean_relaunch_env(
+        {
+            "Path": os.pathsep.join([meipass, "/usr/bin"]),
+            "_MEIPASS2": meipass,
+        }
+    )
+    assert "_MEIPASS2" not in cleaned
+    assert meipass not in cleaned["Path"].split(os.pathsep)
+    assert "/usr/bin" in cleaned["Path"].split(os.pathsep)
+    assert cleaned["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_windows_updater_script_clears_pyinstaller_env_before_relaunch(tmp_path: Path) -> None:
+    staged = tmp_path / "LocalLLMAgent.exe.update"
+    current = tmp_path / "LocalLLMAgent.exe"
+    script = render_windows_updater_script(staged, current, pid=4242)
+    start = 'start "" "%CURRENT%"'
+    assert start in script
+    before_start = script.split(start, 1)[0]
+    for assignment in (
+        'set "_MEIPASS2="',
+        'set "_PYI_APPLICATION_HOME_DIR="',
+        'set "_PYI_ARCHIVE_FILE="',
+        'set "_PYI_PARENT_PROCESS_LEVEL="',
+        'set "_PYI_SPLASH_IPC="',
+        'set "PYTHONHOME="',
+        'set "PYTHONPATH="',
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
+    ):
+        assert assignment in before_start
+        assert before_start.rfind(assignment) > before_start.rfind(":launch")
+
+
 def test_windows_updater_script_waits_replaces_and_relaunches(tmp_path: Path) -> None:
     staged = tmp_path / "LocalLLMAgent.exe.update"
     current = tmp_path / "LocalLLMAgent.exe"
@@ -197,6 +273,10 @@ def test_launch_windows_updater_hides_console_without_detaching(
     assert flags & CREATE_NEW_PROCESS_GROUP
     # DETACHED_PROCESS is 0x8; combining it ignores CREATE_NO_WINDOW.
     assert flags & 0x00000008 == 0
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert env.get("PYINSTALLER_RESET_ENVIRONMENT") == "1"
+    assert "_MEIPASS2" not in env
 
 
 def test_update_check_endpoint(sample_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
