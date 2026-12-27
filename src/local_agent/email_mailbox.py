@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import email
 import imaplib
+import json
 import mailbox
 import os
 import re
@@ -19,7 +20,16 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-from local_agent.config import load_env
+from local_agent.config import load_env, user_data_dir
+from local_agent.gmail_oauth import (
+    GmailOAuthError,
+    gmail_connected,
+    gmail_profile_count,
+    google_status,
+    list_gmail,
+    read_gmail,
+    search_gmail,
+)
 
 MAX_LIST = 25
 DEFAULT_LIST = 10
@@ -27,11 +37,8 @@ MAX_BODY_CHARS = 20_000
 IMAP_TIMEOUT_SECONDS = 20.0
 
 SETUP_HINT = (
-    "Email is not configured. Set LOCAL_AGENT_EMAIL_USER and "
-    "LOCAL_AGENT_EMAIL_PASSWORD (Gmail and similar providers need an app password) "
-    "in the environment or a .env file. Optional: LOCAL_AGENT_EMAIL_IMAP_HOST, "
-    "LOCAL_AGENT_EMAIL_IMAP_PORT, LOCAL_AGENT_EMAIL_FOLDER. "
-    "For a local Maildir instead of IMAP, set LOCAL_AGENT_EMAIL_MAILDIR. "
+    "Email is not configured. No email account is connected. Open Settings → Email & Accounts "
+    "and Sign in with Google (Gmail) or connect Other Email (IMAP). "
     "Workspace inbox/*.md notes are not a mailbox."
 )
 
@@ -92,16 +99,74 @@ def infer_imap_host(user: str) -> str | None:
     return _PROVIDER_HOSTS.get(domain)
 
 
+def imap_account_path() -> Path:
+    return user_data_dir() / "imap_account.json"
+
+
+def _saved_imap_account() -> dict[str, Any]:
+    path = imap_account_path()
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def save_imap_account(
+    *,
+    user: str,
+    password: str,
+    host: str | None = None,
+    port: int | None = None,
+    folder: str | None = None,
+    use_ssl: bool = True,
+) -> dict[str, Any]:
+    cleaned_user = (user or "").strip()
+    if not cleaned_user or not password:
+        raise MailboxError("IMAP email and password are required.")
+    resolved_host = (host or "").strip() or infer_imap_host(cleaned_user) or ""
+    if not resolved_host:
+        raise MailboxError("IMAP host is required for this email address.")
+    payload = {
+        "user": cleaned_user,
+        "password": password,
+        "host": resolved_host,
+        "port": int(port or (993 if use_ssl else 143)),
+        "folder": (folder or "INBOX").strip() or "INBOX",
+        "ssl": bool(use_ssl),
+    }
+    path = imap_account_path()
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(path, 0o600)
+    return {key: value for key, value in payload.items() if key != "password"}
+
+
+def disconnect_imap_account() -> None:
+    path = imap_account_path()
+    if path.is_file():
+        path.unlink()
+
+
 def load_email_settings() -> EmailSettings | None:
     """Return mailbox settings when a real account is configured, else None."""
     load_env()
+    saved = _saved_imap_account()
     maildir_raw = (os.getenv("LOCAL_AGENT_EMAIL_MAILDIR") or "").strip()
-    user = (os.getenv("LOCAL_AGENT_EMAIL_USER") or "").strip()
-    password = os.getenv("LOCAL_AGENT_EMAIL_PASSWORD") or ""
-    host = (os.getenv("LOCAL_AGENT_EMAIL_IMAP_HOST") or "").strip()
-    folder = (os.getenv("LOCAL_AGENT_EMAIL_FOLDER") or "INBOX").strip() or "INBOX"
-    port_raw = (os.getenv("LOCAL_AGENT_EMAIL_IMAP_PORT") or "").strip()
-    use_ssl = _truthy(os.getenv("LOCAL_AGENT_EMAIL_IMAP_SSL"), True)
+    user = (os.getenv("LOCAL_AGENT_EMAIL_USER") or saved.get("user") or "").strip()
+    password = os.getenv("LOCAL_AGENT_EMAIL_PASSWORD") or str(saved.get("password") or "")
+    host = (os.getenv("LOCAL_AGENT_EMAIL_IMAP_HOST") or saved.get("host") or "").strip()
+    folder = (
+        os.getenv("LOCAL_AGENT_EMAIL_FOLDER") or saved.get("folder") or "INBOX"
+    ).strip() or "INBOX"
+    port_raw = (os.getenv("LOCAL_AGENT_EMAIL_IMAP_PORT") or str(saved.get("port") or "")).strip()
+    ssl_env = os.getenv("LOCAL_AGENT_EMAIL_IMAP_SSL")
+    if ssl_env is None and "ssl" in saved:
+        use_ssl = bool(saved.get("ssl"))
+    else:
+        use_ssl = _truthy(ssl_env, True)
 
     if user and password:
         resolved_host = host or infer_imap_host(user) or ""
@@ -138,6 +203,8 @@ def load_email_settings() -> EmailSettings | None:
 
 
 def email_configured() -> bool:
+    if gmail_connected():
+        return True
     try:
         return load_email_settings() is not None
     except MailboxError:
@@ -146,6 +213,33 @@ def email_configured() -> bool:
 
 def email_status(*, connect: bool = False) -> dict[str, Any]:
     """Describe mailbox configuration. Never includes the password."""
+    google = google_status()
+    if google.get("connected"):
+        payload: dict[str, Any] = {
+            "ok": True,
+            "configured": True,
+            "connected": False,
+            "source": "mailbox",
+            "backend": "gmail",
+            "user": google.get("email"),
+            "folder": "INBOX",
+            "google": google,
+            "message": google.get("message") or "Gmail is connected.",
+        }
+        if not connect:
+            payload["connected"] = True
+            return payload
+        try:
+            payload["connected"] = True
+            payload["message_count"] = gmail_profile_count()
+            payload["message"] = f"Connected to Gmail as {google.get('email') or 'your account'}."
+            return payload
+        except Exception as exc:  # noqa: BLE001 - status should stay structured
+            payload["ok"] = False
+            payload["connected"] = False
+            payload["error"] = type(exc).__name__
+            payload["message"] = str(exc)
+            return payload
     try:
         settings = load_email_settings()
     except MailboxError as exc:
@@ -175,6 +269,7 @@ def email_status(*, connect: bool = False) -> dict[str, Any]:
             "configured": False,
             "connected": False,
             "source": "mailbox",
+            "google": google,
             "message": message,
         }
 
@@ -184,6 +279,7 @@ def email_status(*, connect: bool = False) -> dict[str, Any]:
         "connected": False,
         "source": "mailbox",
         **settings.public_dict(),
+        "google": google,
         "message": "Mailbox is configured.",
     }
     if not connect:
@@ -207,6 +303,11 @@ def email_status(*, connect: bool = False) -> dict[str, Any]:
 
 
 def list_email(*, limit: int = DEFAULT_LIST, unread_only: bool = False) -> dict[str, Any]:
+    if gmail_connected():
+        try:
+            return list_gmail(limit=limit, unread_only=unread_only)
+        except GmailOAuthError as exc:
+            raise MailboxError(str(exc)) from exc
     settings = _require_settings()
     capped = max(1, min(int(limit or DEFAULT_LIST), MAX_LIST))
     box = _open_mailbox(settings)
@@ -234,6 +335,11 @@ def search_email(query: str, *, limit: int = DEFAULT_LIST) -> dict[str, Any]:
     needle = (query or "").strip()
     if not needle:
         raise MailboxError("search_email requires a non-empty query.")
+    if gmail_connected():
+        try:
+            return search_gmail(needle, limit=limit)
+        except GmailOAuthError as exc:
+            raise MailboxError(str(exc)) from exc
     settings = _require_settings()
     capped = max(1, min(int(limit or DEFAULT_LIST), MAX_LIST))
     box = _open_mailbox(settings)
@@ -261,6 +367,11 @@ def read_email(uid: str) -> dict[str, Any]:
     message_id = str(uid or "").strip()
     if not message_id:
         raise MailboxError("read_email requires a message uid.")
+    if gmail_connected():
+        try:
+            return read_gmail(message_id)
+        except GmailOAuthError as exc:
+            raise MailboxError(str(exc)) from exc
     settings = _require_settings()
     box = _open_mailbox(settings)
     try:
@@ -282,7 +393,45 @@ def unconfigured_result() -> dict[str, Any]:
     status["configured"] = False
     status["items"] = []
     status["count"] = 0
+    status["message"] = status.get("message") or SETUP_HINT
     return status
+
+
+def live_mailbox_mode() -> bool:
+    return (os.getenv("LOCAL_AGENT_LIVE_MAILBOX") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def triage_mailbox(*, limit: int = DEFAULT_LIST) -> dict[str, Any]:
+    """Triage a live mailbox, or tell the user to connect Gmail/IMAP."""
+    if email_configured():
+        listed = list_email(limit=limit, unread_only=False)
+        items = []
+        for row in listed.get("items") or []:
+            items.append(
+                {
+                    "uid": row.get("uid"),
+                    "title": row.get("subject") or "(no subject)",
+                    "from": row.get("from"),
+                    "date": row.get("date"),
+                    "preview": row.get("preview") or row.get("snippet") or "",
+                    "unread": row.get("unread"),
+                    "source": "mailbox",
+                }
+            )
+        return {
+            "ok": True,
+            "configured": True,
+            "source": "mailbox",
+            "backend": listed.get("backend"),
+            "count": len(items),
+            "items": items,
+            "message": listed.get("message") or f"{len(items)} mailbox message(s) ready for triage.",
+        }
+    if live_mailbox_mode():
+        payload = unconfigured_result()
+        payload["message"] = SETUP_HINT
+        return payload
+    return {}
 
 
 def _require_settings() -> EmailSettings:

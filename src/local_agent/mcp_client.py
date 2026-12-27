@@ -117,6 +117,8 @@ class MCPClientManager:
     def _builtin_params(self) -> StdioServerParameters:
         env = _child_env()
         env["LOCAL_AGENT_WORKSPACE"] = str(self.settings.workspace)
+        if getattr(self.settings, "live_mailbox", False):
+            env["LOCAL_AGENT_LIVE_MAILBOX"] = "1"
         if is_frozen():
             return StdioServerParameters(
                 command=sys.executable,
