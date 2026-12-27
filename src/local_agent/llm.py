@@ -112,9 +112,10 @@ def _parse_arguments(raw: Any) -> dict[str, Any]:
 class LocalLLM:
     """Thin wrapper around the OpenAI SDK pointed at a local server."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, context_window: int | None = None) -> None:
         self.settings = settings
         self.model = settings.model
+        self.context_window = context_window or getattr(settings, "context_window", None)
         self._client = OpenAI(
             base_url=settings.base_url,
             api_key=settings.api_key,
@@ -134,8 +135,18 @@ class LocalLLM:
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
+        extra_body = _ollama_extra_body(self.settings, self.context_window)
+        if extra_body:
+            kwargs["extra_body"] = extra_body
         started = time.perf_counter()
-        response = self._client.chat.completions.create(**kwargs)
+        try:
+            response = self._client.chat.completions.create(**kwargs)
+        except Exception:
+            if extra_body:
+                kwargs.pop("extra_body", None)
+                response = self._client.chat.completions.create(**kwargs)
+            else:
+                raise
         latency_ms = (time.perf_counter() - started) * 1000
         choice = response.choices[0]
         message = choice.message
@@ -169,6 +180,46 @@ class LocalLLM:
             raw=response.model_dump(),
             reasoning=reasoning,
         )
+
+
+def _ollama_extra_body(settings: Settings, context_window: int | None) -> dict[str, Any] | None:
+    """Forward num_ctx to Ollama. Other providers ignore unknown options unsafely."""
+    if not context_window:
+        return None
+    provider = (settings.provider or "").strip().lower()
+    base = (settings.base_url or "").lower()
+    if provider != "ollama" and "11434" not in base:
+        return None
+    return {"options": {"num_ctx": int(context_window)}}
+
+
+def pull_ollama_model(settings: Settings, model: str) -> dict[str, Any]:
+    """Ask a running Ollama server to pull a model tag."""
+    tag = (model or "").strip()
+    if not tag:
+        raise ValueError("Model tag is required.")
+    native = settings.base_url.replace("/v1", "").rstrip("/") + "/api/pull"
+    try:
+        with (
+            httpx.Client(timeout=httpx.Timeout(connect=2.0, read=600.0, write=30.0, pool=2.0)) as client,
+            client.stream("POST", native, json={"name": tag, "stream": True}) as response,
+        ):
+            response.raise_for_status()
+            last: dict[str, Any] = {}
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                try:
+                    payload = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(payload, dict):
+                    last = payload
+                    if payload.get("error"):
+                        raise RuntimeError(str(payload["error"]))
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Could not pull {tag} from Ollama: {exc}") from exc
+    return {"ok": True, "model": tag, "status": last.get("status") or "success", "detail": last}
 
 
 # Keep UI status checks snappy when a local port is closed. On Windows, a refused

@@ -8,6 +8,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from local_agent.compaction import (
+    compact_messages,
+    default_compact_at,
+    estimate_breakdown,
+    resolve_context_window,
+    should_compact,
+)
 from local_agent.llm import ChatModel, LLMResponse, ToolCall, split_reasoning
 from local_agent.prompts import load_system_prompt
 from local_agent.tool_parse import normalize_tool_calls
@@ -58,6 +65,8 @@ class AgentResult:
     latency_ms: float = 0.0
     usage: dict[str, int] = field(default_factory=dict)
     trace_path: str | None = None
+    context_usage: dict[str, Any] = field(default_factory=dict)
+    compacted: bool = False
 
 
 def _accumulate_usage(total: dict[str, int], usage: dict[str, int] | None) -> None:
@@ -231,6 +240,8 @@ class Agent:
         confirm: ConfirmFn | None = None,
         progress: ProgressFn | None = None,
         tracer: TraceSink | None = None,
+        context_window: int | None = None,
+        compact_at_tokens: int | None = None,
     ) -> None:
         self.model = model
         self.runtime = runtime
@@ -241,6 +252,8 @@ class Agent:
         self.confirm = confirm
         self.progress = progress or (lambda _msg: None)
         self.tracer = tracer or NullTrace()
+        self.context_window = resolve_context_window(context_window)
+        self.compact_at_tokens = int(compact_at_tokens or default_compact_at(self.context_window))
 
     def _status(self, phase: str, message: str, *, step: int | str | None = None) -> None:
         event: dict[str, Any] = {"type": "status", "phase": phase, "message": message}
@@ -291,6 +304,8 @@ class Agent:
         status = "completed"
         output = ""
         steps = 0
+        compacted = False
+        messages, compacted = self._maybe_compact(messages, tools, compacted=compacted)
 
         self.tracer.record(
             {
@@ -306,6 +321,7 @@ class Agent:
         try:
             for step in range(1, self.max_steps + 1):
                 steps = step
+                messages, compacted = self._maybe_compact(messages, tools, compacted=compacted)
                 response = self._complete(
                     messages,
                     tools or None,
@@ -390,6 +406,15 @@ class Agent:
             used_fallback_parser=used_fallback,
             latency_ms=latency_ms,
             usage=usage_total,
+            context_usage=estimate_breakdown(
+                system_prompt=self.system_prompt,
+                tools=tools,
+                messages=messages,
+                context_window=self.context_window,
+                compact_at_tokens=self.compact_at_tokens,
+                usage=usage_total,
+            ),
+            compacted=compacted,
         )
         self.tracer.close(
             {
@@ -405,6 +430,48 @@ class Agent:
         if trace_path is not None:
             result.trace_path = str(trace_path)
         return result
+
+    def _maybe_compact(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        compacted: bool,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        breakdown = estimate_breakdown(
+            system_prompt=self.system_prompt,
+            tools=tools,
+            messages=messages,
+            context_window=self.context_window,
+            compact_at_tokens=self.compact_at_tokens,
+        )
+        if not should_compact(breakdown, messages):
+            return messages, compacted
+        before = int(breakdown.get("used") or 0)
+        compacted_messages, summary = compact_messages(messages, model=self.model)
+        after_breakdown = estimate_breakdown(
+            system_prompt=self.system_prompt,
+            tools=tools,
+            messages=compacted_messages,
+            context_window=self.context_window,
+            compact_at_tokens=self.compact_at_tokens,
+        )
+        after = int(after_breakdown.get("used") or 0)
+        if after >= before or not summary:
+            return messages, compacted
+        self.tracer.record(
+            {
+                "type": "context_compacted",
+                "before_tokens": before,
+                "after_tokens": after,
+                "summary": summary,
+            }
+        )
+        self._status(
+            "compacting",
+            f"Compacted earlier context: {before} → {after} tokens",
+        )
+        return compacted_messages, True
 
     async def _execute_tool(self, call: ToolCall) -> str:
         mutating = call.name in MUTATING_TOOLS
