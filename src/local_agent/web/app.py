@@ -73,6 +73,8 @@ from local_agent.mcp_server.workspace import (
 from local_agent.mock_llm import MockLLM
 from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
+from local_agent.reels.models import ReelRequest
+from local_agent.reels.pipeline import ReelJobManager
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -117,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Local LLM Agent", version=__version__)
     app.state.settings = base_settings
+    app.state.reels = ReelJobManager(base_settings)
 
     @app.get("/")
     def index() -> FileResponse:
@@ -737,6 +740,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
         return {"ok": True, "prompt": enhanced, "original": payload.prompt}
 
+    @app.get("/api/reels/capabilities")
+    async def reels_capabilities() -> dict[str, Any]:
+        payload = await asyncio.to_thread(app.state.reels.capabilities)
+        return {"ok": True, **payload.model_dump()}
+
+    @app.post("/api/reels/plan")
+    async def reels_plan(payload: ReelRequest) -> dict[str, Any]:
+        try:
+            plan = await asyncio.to_thread(app.state.reels.plan, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "plan": plan.model_dump()}
+
+    @app.post("/api/reels/generate")
+    async def reels_generate(payload: ReelRequest) -> dict[str, Any]:
+        status = app.state.reels.start(payload)
+        return {"ok": True, **status.model_dump()}
+
+    @app.get("/api/reels/jobs/{job_id}")
+    def reels_job(job_id: str) -> dict[str, Any]:
+        try:
+            status = app.state.reels.get(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        if status is None:
+            raise HTTPException(status_code=404, detail="Reel job not found.")
+        return {"ok": True, **status.model_dump()}
+
+    @app.get("/api/reels/history")
+    def reels_history() -> dict[str, Any]:
+        jobs = [item.model_dump() for item in app.state.reels.history()]
+        return {"ok": True, "jobs": jobs}
+
+    @app.get("/api/reels/video/{job_id}")
+    def reels_video(job_id: str) -> FileResponse:
+        path = _reel_video_file(app.state.reels, job_id)
+        return FileResponse(path, media_type="video/mp4", filename=f"reel-{job_id}.mp4")
+
+    @app.get("/api/reels/download/{job_id}")
+    def reels_download(job_id: str) -> FileResponse:
+        path = _reel_video_file(app.state.reels, job_id)
+        return FileResponse(
+            path,
+            media_type="video/mp4",
+            filename=f"reel-{job_id}.mp4",
+            content_disposition_type="attachment",
+        )
+
+    @app.delete("/api/reels/jobs/{job_id}")
+    def reels_delete(job_id: str) -> dict[str, Any]:
+        try:
+            removed = app.state.reels.delete(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        if not removed:
+            raise HTTPException(status_code=404, detail="Reel job not found.")
+        return {"ok": True, "job_id": job_id}
+
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
@@ -971,6 +1032,16 @@ def _safe_file(directory: Path, item_id: str, suffix: str) -> Path:
     if not candidate.is_file():
         raise HTTPException(status_code=404, detail="Not found.")
     return candidate
+
+
+def _reel_video_file(manager: ReelJobManager, job_id: str) -> Path:
+    try:
+        path = manager.video_path(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+    if path is None:
+        raise HTTPException(status_code=404, detail="Reel video not found.")
+    return path
 
 
 def _safe_image_file(directory: Path, filename: str) -> Path:
