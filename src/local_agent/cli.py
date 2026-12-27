@@ -46,6 +46,7 @@ def _settings(
     workspace: Path | None,
     max_steps: int | None,
     prompt_version: str | None,
+    live: bool = False,
 ) -> Settings:
     return load_settings(
         provider=provider,
@@ -54,6 +55,7 @@ def _settings(
         workspace=workspace,
         max_steps=max_steps,
         prompt_version=prompt_version,
+        live=live,
     )
 
 
@@ -364,7 +366,7 @@ def ui(
 
     from local_agent.web.app import create_app
 
-    settings = _settings(provider, model, None, workspace, None, None)
+    settings = _settings(provider, model, None, workspace, None, None, live=workspace is None)
     browse_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     url = f"http://{browse_host}:{port}"
     console.print(f"Local LLM Agent UI: [bold]{url}[/bold]")

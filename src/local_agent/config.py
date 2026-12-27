@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +49,11 @@ def repo_root() -> Path:
 
 def user_data_dir() -> Path:
     """Writable per-user directory for a frozen desktop install."""
+    override = (os.environ.get("LOCAL_AGENT_DATA_DIR") or "").strip()
+    if override:
+        path = Path(override).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
     else:
@@ -88,12 +92,17 @@ def bundled_prompts_dir() -> Path:
 
 
 def ensure_writable_workspace(destination: Path | None = None) -> Path:
-    """Copy the bundled sample workspace into a writable folder when needed."""
+    """Create a clean writable workspace for the live desktop app.
+
+    Sample files stay in ``examples/sample_workspace`` for tests and mock evals.
+    """
     target = destination or (user_data_dir() / "workspace")
-    source = bundled_sample_workspace()
-    if not target.exists() and source.is_dir():
-        shutil.copytree(source, target)
     target.mkdir(parents=True, exist_ok=True)
+    (target / "inbox").mkdir(exist_ok=True)
+    (target / "notes").mkdir(exist_ok=True)
+    tasks_path = target / "tasks.json"
+    if not tasks_path.exists():
+        tasks_path.write_text('{"tasks": []}\n', encoding="utf-8")
     return target.resolve()
 
 
@@ -124,6 +133,9 @@ class Settings:
     prompt_version: str
     runs_dir: Path
     timeout_seconds: float = 120.0
+    live_mailbox: bool = False
+    context_window: int = 8192
+    compact_at_tokens: int | None = None
 
     @property
     def traces_dir(self) -> Path:
@@ -168,6 +180,10 @@ def load_settings(
     mcp_config: str | Path | None = None,
     prompt_version: str | None = None,
     runs_dir: str | Path | None = None,
+    live: bool = False,
+    live_mailbox: bool | None = None,
+    context_window: int | None = None,
+    compact_at_tokens: int | None = None,
 ) -> Settings:
     load_env()
     resolved_provider = (provider or os.getenv("LOCAL_AGENT_PROVIDER") or "ollama").strip().lower()
@@ -180,11 +196,12 @@ def load_settings(
         or os.getenv("LOCAL_AGENT_MODEL")
         or DEFAULT_MODELS.get(resolved_provider, "local-model")
     )
+    live_mode = live or is_frozen()
     if workspace is not None:
         workspace_value: str | Path = workspace
     elif os.getenv("LOCAL_AGENT_WORKSPACE"):
         workspace_value = os.getenv("LOCAL_AGENT_WORKSPACE") or "examples/sample_workspace"
-    elif is_frozen():
+    elif live_mode:
         workspace_value = ensure_writable_workspace()
     else:
         workspace_value = "examples/sample_workspace"
@@ -208,4 +225,7 @@ def load_settings(
         mcp_config=resolve_path(mcp_value),
         prompt_version=prompt_version or os.getenv("LOCAL_AGENT_PROMPT_VERSION") or "v1",
         runs_dir=resolve_path(runs_value),
+        live_mailbox=live_mode if live_mailbox is None else live_mailbox,
+        context_window=max(1024, int(context_window or os.getenv("LOCAL_AGENT_CONTEXT_WINDOW") or 8192)),
+        compact_at_tokens=compact_at_tokens,
     )
