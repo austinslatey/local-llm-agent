@@ -11,12 +11,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from local_agent.comfyui import (
+    ComfyUIManager,
     build_workflow,
     detect_comfyui_installs,
+    detect_comfyui_shared_models_dir,
+    extra_model_paths_file,
     infer_family,
+    load_comfyui_config,
     probe_comfyui,
     reset_comfyui_manager,
     resolve_comfyui_install,
+    save_comfyui_config,
+    scan_comfy_assets,
     scan_disk_assets,
     write_extra_model_paths,
 )
@@ -587,4 +593,178 @@ def test_comfyui_config_assets_and_launch_stop(
     assert status.status_code == 200
     assert "controlnets" in status.json()
     assert "upscalers" in status.json()
+
+
+def _isolate_comfy_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    local_app = tmp_path / "LocalAppData"
+    home.mkdir()
+    local_app.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.delenv("COMFYUI_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return home, local_app
+
+
+def _comfy_desktop_tree(local_app: Path, *, with_venv: bool = True) -> tuple[Path, Path]:
+    install_parent = local_app / "Comfy-Desktop" / "ComfyUI-Installs" / "ComfyUI"
+    comfy = install_parent / "ComfyUI"
+    comfy.mkdir(parents=True)
+    (comfy / "main.py").write_text("print('comfy')\n", encoding="utf-8")
+    if with_venv:
+        venv_python = comfy / ".venv" / "Scripts" / "python.exe"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_bytes(b"python")
+    standalone = install_parent / "standalone-env" / "python.exe"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_bytes(b"python")
+    _write_model(comfy / "models" / "checkpoints", "local_desktop.safetensors")
+    shared = local_app / "Comfy-Desktop" / "ComfyUI-Shared" / "models"
+    for folder in ("checkpoints", "diffusion_models", "loras", "vae", "upscale_models", "text_encoders"):
+        (shared / folder).mkdir(parents=True, exist_ok=True)
+    _write_model(shared / "checkpoints", "shared_desktop.safetensors")
+    _write_model(shared / "loras", "shared_lora.safetensors")
+    _write_model(shared / "diffusion_models", "shared_unet.safetensors")
+    _write_model(shared / "vae", "shared_vae.safetensors")
+    _write_model(shared / "upscale_models", "shared_upscale.pth")
+    _write_model(shared / "text_encoders", "shared_clip.safetensors")
+    return comfy, shared
+
+
+def test_detect_comfy_desktop_install_and_shared_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home, local_app = _isolate_comfy_home(monkeypatch, tmp_path)
+    comfy, shared = _comfy_desktop_tree(local_app)
+
+    found = detect_comfyui_installs()
+    roots = {item["root"] for item in found}
+    comfy_roots = {item["comfy_root"] for item in found}
+    assert str(comfy.resolve()) in roots or str(comfy.resolve()) in comfy_roots
+    match = next(item for item in found if item["comfy_root"] == str(comfy.resolve()))
+    assert match["main_py"].endswith("main.py")
+    assert match["python"].endswith("python.exe")
+    assert ".venv" in match["python"].replace("\\", "/")
+
+    detected_shared = detect_comfyui_shared_models_dir(comfy)
+    assert detected_shared == shared.resolve()
+    sibling = detect_comfyui_shared_models_dir(comfy.parent)
+    assert sibling == shared.resolve()
+
+
+def test_comfy_desktop_standalone_env_python_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home, local_app = _isolate_comfy_home(monkeypatch, tmp_path)
+    comfy, _shared = _comfy_desktop_tree(local_app, with_venv=False)
+    resolved = resolve_comfyui_install(comfy)
+    assert resolved is not None
+    assert resolved["python"].replace("\\", "/").endswith("standalone-env/python.exe")
+    assert resolved["kind"] == "venv"
+
+
+def test_comfy_desktop_autofills_config_scan_and_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home, local_app = _isolate_comfy_home(monkeypatch, tmp_path)
+    comfy, shared = _comfy_desktop_tree(local_app)
+    manager = reset_comfyui_manager()
+
+    config = manager.config_payload()
+    assert Path(config["comfyui_dir"]).resolve() in {comfy.resolve(), comfy.parent.resolve()}
+    assert Path(config["comfyui_models_dir"]).resolve() == shared.resolve()
+    assert load_comfyui_config().get("comfyui_dir") in {None, ""}
+    assert load_comfyui_config().get("comfyui_models_dir") in {None, ""}
+
+    scanned = scan_disk_assets()
+    assert "local_desktop.safetensors" in scanned["inventory"]["checkpoints"]
+    assert "shared_desktop.safetensors" in scanned["inventory"]["checkpoints"]
+    assert "shared_lora.safetensors" in scanned["inventory"]["loras"]
+    assert "shared_unet.safetensors" in scanned["inventory"]["diffusion_models"]
+    assets = scan_comfy_assets()
+    checkpoint_names = [item["name"] if isinstance(item, dict) else item for item in assets["checkpoints"]]
+    assert "shared_desktop.safetensors" in checkpoint_names
+    assert "shared_lora.safetensors" in assets["loras"]
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.pid = 4343
+            self.stdout = iter(["Starting ComfyUI\n"])
+            self._code = None
+
+        def poll(self):
+            return self._code
+
+        def terminate(self) -> None:
+            self._code = 0
+
+        def wait(self, timeout=None):
+            self._code = 0
+            return 0
+
+        def kill(self) -> None:
+            self._code = 1
+
+    launched: dict[str, object] = {}
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr("local_agent.comfyui.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("local_agent.comfyui._url_reachable", lambda url: False)
+    started = manager.launch(wait_seconds=0)
+    assert started["started"] is True
+    command = launched["command"]
+    assert isinstance(command, list)
+    assert "--extra-model-paths-config" in command
+    yaml_path = extra_model_paths_file()
+    assert yaml_path.is_file()
+    yaml_text = yaml_path.read_text(encoding="utf-8")
+    assert shared.resolve().as_posix() in yaml_text.replace("\\", "/")
+    saved = load_comfyui_config()
+    assert Path(str(saved.get("comfyui_models_dir"))).resolve() == shared.resolve()
+    manager.stop()
+
+
+def test_comfy_desktop_does_not_overwrite_saved_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home, local_app = _isolate_comfy_home(monkeypatch, tmp_path)
+    _comfy_desktop_tree(local_app)
+    custom_install = _portable_install(tmp_path / "custom-portable")
+    custom_models = tmp_path / "custom-models"
+    _write_model(custom_models / "checkpoints", "custom.safetensors")
+    save_comfyui_config(comfyui_dir=str(custom_install), comfyui_models_dir=str(custom_models))
+
+    manager = ComfyUIManager()
+    config = manager.config_payload()
+    assert config["comfyui_dir"] == str(custom_install)
+    assert config["comfyui_models_dir"] == str(custom_models)
+    scanned = scan_comfy_assets()
+    checkpoint_names = [item["name"] if isinstance(item, dict) else item for item in scanned["checkpoints"]]
+    assert "custom.safetensors" in checkpoint_names
+    assert "shared_desktop.safetensors" not in checkpoint_names
+
+
+def test_detect_posix_comfy_desktop_home_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _local_app = _isolate_comfy_home(monkeypatch, tmp_path)
+    install_parent = home / "ComfyUI-Installs" / "ComfyUI"
+    comfy = install_parent / "ComfyUI"
+    comfy.mkdir(parents=True)
+    (comfy / "main.py").write_text("print('comfy')\n", encoding="utf-8")
+    python = comfy / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    shared = home / "ComfyUI-Shared" / "models"
+    _write_model(shared / "checkpoints", "posix_shared.safetensors")
+
+    found = detect_comfyui_installs()
+    assert any(item["comfy_root"] == str(comfy.resolve()) for item in found)
+    assert detect_comfyui_shared_models_dir(comfy) == shared.resolve()
+    scanned = scan_disk_assets()
+    assert "posix_shared.safetensors" in scanned["inventory"]["checkpoints"]
 
