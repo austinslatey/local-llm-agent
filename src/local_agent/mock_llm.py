@@ -743,8 +743,7 @@ def _external_account_reply(parsed: list[Any], tool_messages: list[dict[str, Any
     if status is None:
         return (
             "Email is not configured for this app, so I cannot read a mailbox. "
-            "Set LOCAL_AGENT_EMAIL_USER and LOCAL_AGENT_EMAIL_PASSWORD in .env "
-            "(Gmail needs an app password), or LOCAL_AGENT_EMAIL_MAILDIR for a local Maildir. "
+            "Open Settings → Email & Accounts and Sign in with Google (Gmail) or connect IMAP. "
             "Workspace inbox notes are not your email."
         )
     if not status.get("configured"):
@@ -753,7 +752,7 @@ def _external_account_reply(parsed: list[Any], tool_messages: list[dict[str, Any
             "Email is not configured, so I cannot connect to a mailbox.",
             message
             or (
-                "Set LOCAL_AGENT_EMAIL_USER and LOCAL_AGENT_EMAIL_PASSWORD in .env. "
+                "Open Settings → Email & Accounts and Sign in with Google or connect IMAP. "
                 "Workspace inbox notes are not your email."
             ),
         ]

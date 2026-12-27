@@ -8,7 +8,12 @@ from typing import Any
 
 from mcp.server import MCPServer
 
-from local_agent.email_mailbox import MailboxError, unconfigured_result
+from local_agent.email_mailbox import (
+    MailboxError,
+    live_mailbox_mode,
+    triage_mailbox,
+    unconfigured_result,
+)
 from local_agent.email_mailbox import email_status as email_status_impl
 from local_agent.email_mailbox import list_email as list_email_impl
 from local_agent.email_mailbox import read_email as read_email_impl
@@ -22,7 +27,7 @@ mcp = MCPServer(
     instructions=(
         "Sandboxed tools for a local workspace: list and search notes, read files, "
         "write markdown notes, manage tasks, triage inbox items, fetch public URLs, "
-        "and read a configured IMAP or Maildir mailbox. Workspace inbox notes are not email."
+        "and read a connected Gmail, IMAP, or Maildir mailbox. Workspace inbox notes are not email."
     ),
 )
 
@@ -120,11 +125,21 @@ def complete_task(task_id: str) -> str:
 
 @mcp.tool(name="triage_inbox")
 def triage_inbox() -> str:
-    """Read raw inbox/*.md notes so they can be classified, prioritized, and turned into tasks."""
+    """Triage the connected mailbox. In live mode, never falls back to sample inbox notes."""
     try:
+        mailbox = triage_mailbox()
+        if mailbox:
+            return _dump(mailbox)
+        if live_mailbox_mode():
+            return _dump(unconfigured_result())
         return _dump(ws.triage_inbox(_root()))
-    except (ws.WorkspaceError, OSError) as exc:
-        return _error(exc)
+    except (MailboxError, ws.WorkspaceError, OSError) as exc:
+        payload = unconfigured_result()
+        if payload.get("configured"):
+            return _error(exc)
+        payload["error"] = type(exc).__name__
+        payload["message"] = str(exc)
+        return _dump(payload)
 
 
 @mcp.tool(name="fetch_url")
