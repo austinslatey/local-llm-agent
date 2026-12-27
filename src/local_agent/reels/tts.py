@@ -458,25 +458,31 @@ def _resolve_voice(voice: str, engine: TTSEngine) -> str:
 
 
 def _sapi_speak(text: str, output_path: Path, voice: str) -> None:
-    escaped_text = text.replace("'", "''")
-    escaped_path = str(output_path).replace("'", "''")
-    voice_line = ""
+    """Speak through Windows SAPI without putting script text on the PowerShell command line."""
     selected = voice.split(":", 1)[1] if voice.startswith("sapi:") else voice
-    if selected and selected not in {"auto", "sapi", "native"}:
-        voice_line = f"$synth.SelectVoice('{selected.replace(chr(39), chr(39)+chr(39))}'); "
+    env = os.environ.copy()
+    env["LOCAL_AGENT_SAPI_TEXT"] = text or ""
+    env["LOCAL_AGENT_SAPI_WAV"] = str(output_path)
+    env["LOCAL_AGENT_SAPI_VOICE"] = (
+        selected if selected and selected not in {"auto", "sapi", "native"} else ""
+    )
+    # Keep user text, apostrophes, and paths out of -Command so PowerShell cannot
+    # treat contractions such as "That's" as the end of a quoted string.
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        f"{voice_line}"
-        f"$synth.SetOutputToWaveFile('{escaped_path}'); "
-        f"$synth.Speak('{escaped_text}'); "
+        "if ($env:LOCAL_AGENT_SAPI_VOICE) { $synth.SelectVoice($env:LOCAL_AGENT_SAPI_VOICE) }; "
+        "$synth.SetOutputToWaveFile($env:LOCAL_AGENT_SAPI_WAV); "
+        "$synth.Speak($env:LOCAL_AGENT_SAPI_TEXT); "
         "$synth.Dispose();"
     )
+    kwargs = _subprocess_kwargs()
+    kwargs["env"] = env
     completed = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True,
         check=False,
-        **_subprocess_kwargs(),
+        **kwargs,
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or b"").decode("utf-8", "replace").strip()

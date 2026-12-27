@@ -31,7 +31,13 @@ from local_agent.reels.renderer import (
     render_reel,
     write_ass_subtitles,
 )
-from local_agent.reels.tts import SilentTTSEngine, synthesize_plan, wav_duration, write_silent_wav
+from local_agent.reels.tts import (
+    SilentTTSEngine,
+    _sapi_speak,
+    synthesize_plan,
+    wav_duration,
+    write_silent_wav,
+)
 from local_agent.reels.visuals import (
     FRAME_HEIGHT,
     FRAME_WIDTH,
@@ -241,8 +247,22 @@ def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     body = plan.json()["plan"]
     assert body["target_duration"] == 30
     assert body["segments"][0]["is_hook"] is True
+    sectioned = client.post(
+        "/api/reels/plan",
+        json={
+            "hook": "Stop scrolling — this 30-second trick changes how you plan your day.",
+            "body": "Most people start with a huge to-do list and freeze.",
+            "cta": "Save this and try it before lunch.",
+            "duration_seconds": 30,
+        },
+    )
+    assert sectioned.status_code == 200
+    section_plan = sectioned.json()["plan"]
+    assert section_plan["segments"][0]["text"].startswith("Stop scrolling")
+    assert section_plan["segments"][-1]["text"] == "Save this and try it before lunch."
     html = client.get("/").text
     assert "Reels Generator" in html
+    assert 'id="reels-hook"' in html
     assert client.get("/static/reels.js").status_code == 200
 
 
@@ -284,6 +304,34 @@ def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
 def test_reels_rejects_empty_script(client: TestClient) -> None:
     response = client.post("/api/reels/plan", json={"script": "   ", "duration_seconds": 30})
     assert response.status_code == 422
+    empty_sections = client.post(
+        "/api/reels/plan",
+        json={"hook": "  ", "body": "", "cta": None, "duration_seconds": 30},
+    )
+    assert empty_sections.status_code == 422
+
+
+def test_hook_body_cta_sections_plan_as_separate_beats() -> None:
+    request = ReelRequest(
+        hook="Stop scrolling — this 30-second trick changes how you plan your day.",
+        body=(
+            "Most people start with a huge to-do list and freeze.\n"
+            "Pick one outcome, write the first tiny step, and start a 10-minute timer.\n"
+            "When the timer ends, you already have momentum."
+        ),
+        cta="Save this and try it before lunch.",
+        duration_seconds=30,
+    )
+    plan = plan_reel_heuristic(request)
+    texts = [segment.text for segment in plan.segments]
+    assert plan.hook_text == "Stop scrolling — this 30-second trick changes how you plan your day."
+    assert texts[0] == plan.hook_text
+    assert texts[-1] == "Save this and try it before lunch."
+    assert "Most people start with a huge to-do list and freeze." in texts
+    assert "to-do" in " ".join(texts)
+    assert "10-minute" in " ".join(texts)
+    total = sum(segment.end_sec - segment.start_sec for segment in plan.segments)
+    assert abs(total - 30) < 0.02
 
 
 def test_write_silent_wav_duration(tmp_path: Path) -> None:
@@ -431,7 +479,12 @@ def test_reels_recommendations_and_voice_catalog(client: TestClient) -> None:
     html = client.get("/").text
     js = client.get("/static/reels.js").text
     assert "Copy Segments &amp; Captions" in html
+    assert 'id="reels-hook"' in html
+    assert 'id="reels-body"' in html
+    assert 'id="reels-cta"' in html
     assert "Voices &amp; Visual Models (Fitted to Your Hardware)" in html
+    assert html.index("Generate Reel") < html.index("Voices &amp; Visual Models (Fitted to Your Hardware)")
+    assert html.index("Preview Segments") < html.index("Voices &amp; Visual Models (Fitted to Your Hardware)")
     assert "reels-download" in html
     assert "reels-open-folder" in html
     assert "/api/reels/save/" in js
@@ -491,3 +544,38 @@ def test_piper_voice_install_downloads_onnx_pair(
     assert any(url.endswith("en_US-ryan-medium.onnx") for url in downloaded)
     unknown = client.post("/api/reels/voices/install", json={"voice_id": "not-a-voice"})
     assert unknown.status_code == 400
+
+
+def test_sapi_speak_keeps_apostrophes_off_the_powershell_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, capture_output=False, check=False, **kwargs):
+        captured["command"] = command
+        captured["env"] = kwargs.get("env") or {}
+        wav = Path(str(captured["env"]["LOCAL_AGENT_SAPI_WAV"]))
+        write_silent_wav(wav, 0.2)
+
+        class Result:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        return Result()
+
+    monkeypatch.setattr("local_agent.reels.tts.subprocess.run", fake_run)
+    output = tmp_path / "voice_05.wav"
+    spoken = "That's why you somehow get almost nothing important done."
+    _sapi_speak(spoken, output, "Microsoft David Desktop")
+    command = captured["command"]
+    assert isinstance(command, list)
+    joined = " ".join(str(part) for part in command)
+    assert "That's" not in joined
+    assert "Speak('" not in joined
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["LOCAL_AGENT_SAPI_TEXT"] == spoken
+    assert env["LOCAL_AGENT_SAPI_VOICE"] == "Microsoft David Desktop"
+    assert env["LOCAL_AGENT_SAPI_WAV"] == str(output)
+    assert output.is_file()
