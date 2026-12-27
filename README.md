@@ -34,7 +34,7 @@ flowchart LR
     Evals --> Reports["runs/evals/*_report.md"]
 ```
 
-The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured.
+The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured. Image Studio talks to a local ComfyUI server over HTTP and writes finished images under `runs/images/`.
 
 ## Quickstart
 
@@ -220,13 +220,39 @@ git push origin v0.1.4
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
 
-Five views cover the portfolio demo:
+Six views cover the portfolio demo:
 
 1. **Agent Studio** — multi-turn chatbot with Markdown replies, a thinking/status panel while a run is in progress, copy buttons for the prompt, thinking text, and model output, collapsed tool-call pills, dry-run and mock-mode toggles.
 2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
 3. **Traces** — past JSONL runs with a step-by-step timeline.
 4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
 5. **Hardware & Models** — detected CPU/RAM/GPU/disk, a top pick for this machine, and ranked local model recommendations with `ollama pull` commands.
+6. **Image Studio** — generate and edit images with a local ComfyUI install, using the checkpoints, diffusion models, and LoRAs already on disk.
+
+### Image Studio (ComfyUI)
+
+Start ComfyUI so its API is listening (default `http://127.0.0.1:8188`), then open **Image Studio** in the dashboard:
+
+```bash
+# In the ComfyUI folder
+python main.py
+```
+
+Optional override:
+
+```bash
+# .env
+COMFYUI_BASE_URL=http://127.0.0.1:8188
+```
+
+You can also paste a different ComfyUI URL in the Image Studio bar and click **Refresh Models**. The studio reads installed checkpoints, UNET/diffusion models, LoRAs, samplers, and schedulers from ComfyUI. No extra Python packages are required.
+
+- **Create Image** — prompt, optional negative prompt, quality (`Draft` / `Standard` / `High`), aspect (`1:1`, `3:4`, `4:3`, `16:9`), batch size, and one or more LoRAs with model/CLIP strengths.
+- **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`.
+- **Enhance** — asks the currently selected Ollama or LM Studio model to expand a short idea into a fuller image prompt.
+- Results are saved under `runs/images/` with a JSON sidecar for prompt, model, LoRAs, seed, and denoise.
+
+If ComfyUI is offline, Image Studio shows: start ComfyUI on `http://127.0.0.1:8188` or enter your ComfyUI URL.
 
 Mock mode lets you record the UI even when a local model is not running:
 
@@ -332,6 +358,7 @@ Use this as a 2–3 minute portfolio recording script:
 7. Open Evals Dashboard, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
 8. Open **Hardware & Models**, refresh the spec cards, and show the top pick plus `ollama pull` commands. You can also run `local-agent hardware`.
 9. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
+10. If ComfyUI is running, open **Image Studio**, refresh models, generate an image, then drag it back in as a source and edit it.
 
 ## License
 
