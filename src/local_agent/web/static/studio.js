@@ -509,6 +509,7 @@ function closePopovers(except) {
 function bindImageStudio() {
   if (!$("view-images")) return;
   $("comfy-refresh").addEventListener("click", refreshComfyStatus);
+  document.addEventListener("studio:comfy-ready", refreshComfyStatus);
   $("comfy-url").addEventListener("change", refreshComfyStatus);
   $("quality-pills").addEventListener("click", (event) => {
     const button = event.target.closest("[data-quality]");

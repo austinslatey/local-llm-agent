@@ -1819,6 +1819,71 @@ html[data-theme="light"] .context-popover {
   }
 }
 
+.comfy-log-drawer,
+.comfy-assets-summary,
+.reels-comfy-actions {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.reels-comfy-actions {
+  grid-template-columns: auto auto auto;
+  align-items: center;
+  justify-content: start;
+}
+
+.comfy-startup-log {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.comfy-assets-summary {
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+}
+
+.comfy-asset-card {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  padding: 0.7rem 0.8rem;
+}
+
+.comfy-asset-card summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.comfy-asset-card ul {
+  margin: 0.55rem 0 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+  max-height: 9rem;
+  overflow: auto;
+}
+
+#settings-connections input[type="url"],
+#settings-connections input[type="text"],
+#comfy-launcher-card input[type="text"] {
+  width: 100%;
+  background: var(--bg-soft);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.48rem 0.65rem;
+}
+
+.comfy-asset-hint {
+  margin: 0.45rem 0 0;
+}
+
+.reels-llm-field small {
+  display: block;
+  margin-top: 0.3rem;
+}
+
 @media (max-width: 980px) {
   .image-composer-prompt,
   .image-advanced-popover,

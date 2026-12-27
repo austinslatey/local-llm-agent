@@ -104,6 +104,7 @@
       music_mood: $("reels-music").value,
       visual_engine: $("reels-visual").value,
       comfyui_model: comfyModel || null,
+      llm_model: $("reels-llm-model") ? $("reels-llm-model").value || "auto" : "auto",
       provider: $("provider-select") ? $("provider-select").value : null,
       model: $("model-select") && $("model-select").value ? $("model-select").value : null,
     };
@@ -151,6 +152,57 @@
     if (!payload.ffmpeg_available && payload.ffmpeg_hint) showError(payload.ffmpeg_hint);
     else if (payload.tts_note) showNote(payload.tts_note);
     if (payload.recommendations) renderRecommendations(payload.recommendations);
+    fillLlmModels(payload.llm_models || []);
+    fillComfyModels(payload);
+    const badge = $("reels-comfy-badge");
+    if (badge) {
+      const live = Boolean(comfy && comfy.available);
+      badge.className = live ? "badge badge-ok" : "badge badge-muted";
+      badge.textContent = live ? "Running" : "Stopped";
+    }
+  }
+
+  function fillLlmModels(models) {
+    const select = $("reels-llm-model");
+    if (!select) return;
+    const current = select.value || "auto";
+    select.innerHTML = "";
+    const presets = [
+      ["auto", "Auto (active local LLM)"],
+      ["off", "Off (use script as-is)"],
+    ];
+    for (const [value, label] of presets) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    }
+    for (const name of models) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    }
+    if ([...select.options].some((option) => option.value === current)) select.value = current;
+  }
+
+  function fillComfyModels(payload) {
+    const modelSelect = $("reels-comfy-model");
+    if (!modelSelect) return;
+    const currentModel = modelSelect.value;
+    const catalog = payload.comfyui || {};
+    const names = [
+      ...((catalog.checkpoints || []).map((item) => item.name || item)),
+      ...((catalog.diffusion_models || []).map((item) => item.name || item)),
+    ].filter(Boolean);
+    for (const name of names) {
+      if ([...modelSelect.options].some((option) => option.value === name)) continue;
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      modelSelect.appendChild(option);
+    }
+    if ([...modelSelect.options].some((option) => option.value === currentModel)) modelSelect.value = currentModel;
   }
 
   function renderRecommendations(payload) {
@@ -518,5 +570,6 @@
     }
   });
   document.addEventListener("studio:reels", boot);
+  document.addEventListener("studio:comfy-ready", boot);
   boot();
 })();
