@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Tone = Literal["energetic", "educational", "storytelling", "bold", "calm"]
 MusicMood = Literal["upbeat", "lofi", "cinematic", "hype", "none"]
@@ -32,7 +32,10 @@ class CaptionChunk(BaseModel):
 
 
 class ReelRequest(BaseModel):
-    script: str = Field(..., min_length=1)
+    script: str = ""
+    hook: str | None = None
+    body: str | None = None
+    cta: str | None = None
     duration_seconds: int = Field(default=30, ge=15, le=45)
     tone: Tone = "energetic"
     voice: str = "auto"
@@ -46,19 +49,27 @@ class ReelRequest(BaseModel):
 
     @field_validator("script")
     @classmethod
-    def _script_not_blank(cls, value: str) -> str:
-        cleaned = (value or "").strip()
-        if not cleaned:
-            raise ValueError("Script must not be empty.")
-        return cleaned
+    def _strip_script(cls, value: str) -> str:
+        return (value or "").strip()
 
-    @field_validator("hook_override")
+    @field_validator("hook", "body", "cta", "hook_override")
     @classmethod
-    def _blank_hook_to_none(cls, value: str | None) -> str | None:
+    def _blank_optional_to_none(cls, value: str | None) -> str | None:
         if value is None:
             return None
         cleaned = value.strip()
         return cleaned or None
+
+    @model_validator(mode="after")
+    def _assemble_script_from_sections(self) -> ReelRequest:
+        sections = [part for part in (self.hook, self.body, self.cta) if part]
+        if sections:
+            self.script = "\n".join(sections)
+            if self.hook:
+                self.hook_override = self.hook
+        if not self.script:
+            raise ValueError("Enter a hook, body, CTA, or script.")
+        return self
 
 
 class ReelSegment(BaseModel):
