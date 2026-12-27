@@ -21,7 +21,9 @@ class WorkspaceError(ValueError):
 
 
 def default_workspace() -> Path:
-    raw = os.getenv("LOCAL_AGENT_WORKSPACE") or "examples/sample_workspace"
+    raw = os.getenv("LOCAL_AGENT_WORKSPACE")
+    if not raw:
+        raw = "examples/sample_workspace"
     path = Path(raw).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path

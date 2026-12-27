@@ -281,5 +281,10 @@ def launch_from_cli(
     model: str | None = None,
     port: int = DEFAULT_PORT,
 ) -> str:
-    settings = load_settings(provider=provider, model=model, workspace=workspace)
+    settings = load_settings(
+        provider=provider,
+        model=model,
+        workspace=workspace,
+        live=workspace is None,
+    )
     return launch_desktop(settings, port=port)
