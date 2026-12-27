@@ -1240,6 +1240,27 @@ html[data-theme="light"] .context-popover {
   width: 100%;
 }
 
+.image-companion-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.4fr) minmax(10rem, 1fr) minmax(10rem, 1fr);
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.image-companion-row .lede {
+  margin: 0;
+}
+
+.image-companion-row select {
+  width: 100%;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.48rem 0.65rem;
+  color: var(--text);
+}
+
 .edit-strength-row input[type="range"] {
   width: min(18rem, 100%);
 }
@@ -1887,7 +1908,8 @@ html[data-theme="light"] .context-popover {
 @media (max-width: 980px) {
   .image-composer-prompt,
   .image-advanced-popover,
-  .image-card-preview.is-compare {
+  .image-card-preview.is-compare,
+  .image-companion-row {
     grid-template-columns: 1fr;
   }
 

@@ -26,6 +26,7 @@ from local_agent.comfyui import (
     ComfyUIError,
     build_workflow,
     get_comfyui_manager,
+    describe_unet_pairing,
     infer_family,
     list_saved_images,
     pick_unet_assets,
@@ -592,6 +593,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["launcher_status"] = manager.get("status")
         return payload
 
+    @app.get("/api/comfyui/pairing")
+    async def comfyui_pairing(
+        model: str,
+        model_type: str = "unet",
+        url: str | None = None,
+        vae: str | None = None,
+        clip: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        assets = await asyncio.to_thread(scan_comfy_assets, resolved)
+        family = _family_for_model(assets, model) if model_type == "unet" else infer_family(model)
+        pairing = describe_unet_pairing(
+            family=family,
+            vaes=list(assets.get("vaes") or []),
+            clips=list(assets.get("clips") or assets.get("text_encoders") or []),
+            vae=vae,
+            clip=clip,
+        )
+        pairing["ok"] = pairing.get("error") is None
+        pairing["model"] = model
+        pairing["model_type"] = model_type
+        pairing["connected"] = bool(assets.get("connected"))
+        return pairing
+
     @app.get("/api/comfyui/config")
     async def comfyui_config() -> dict[str, Any]:
         return await asyncio.to_thread(app.state.comfyui.config_payload)
@@ -692,13 +720,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         clip = payload.clip
         clips: list[str] = []
         if payload.model_type == "unet" and not payload.custom_workflow_json:
-            vae, clip, clips = pick_unet_assets(
-                family=_family_for_model(catalog, payload.model),
-                vaes=list(catalog.get("vaes") or []),
-                clips=list(catalog.get("clips") or []),
-                vae=payload.vae,
-                clip=payload.clip,
-            )
+            assets = await asyncio.to_thread(scan_comfy_assets, resolved)
+            try:
+                vae, clip, clips = pick_unet_assets(
+                    family=_family_for_model(assets, payload.model) or _family_for_model(catalog, payload.model),
+                    vaes=list(assets.get("vaes") or catalog.get("vaes") or []),
+                    clips=list(assets.get("clips") or catalog.get("clips") or []),
+                    vae=payload.vae,
+                    clip=payload.clip,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             workflow = build_workflow(
                 prompt=prompt,
@@ -741,6 +773,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "scheduler": payload.scheduler,
             "batch_size": payload.batch_size,
             "comfyui_url": resolved,
+            "vae": vae,
+            "clip": clip,
+            "clips": clips,
+            "clip_type": meta.get("clip_type"),
+            "family": meta.get("family"),
         }
         try:
             result = await asyncio.to_thread(
