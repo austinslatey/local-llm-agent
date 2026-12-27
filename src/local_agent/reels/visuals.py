@@ -15,6 +15,8 @@ from local_agent.comfyui import (
     probe_comfyui,
     resolve_comfyui_url,
     run_workflow,
+    scan_comfy_assets,
+    upload_image,
 )
 from local_agent.reels.models import EngineInfo, ReelPlan, ReelSegment
 
@@ -47,6 +49,9 @@ class KineticVisualEngine:
     name = "Kinetic Motion (Offline)"
     local = True
 
+    def __init__(self, *, references: list[Path] | None = None) -> None:
+        self.references = list(references or [])
+
     def available(self) -> bool:
         return True
 
@@ -54,7 +59,12 @@ class KineticVisualEngine:
         return "Always available. Pillow renders 1080×1920 kinetic frames with no GPU or API."
 
     def render_segment(self, segment: ReelSegment, output_path: Path, *, tone: str) -> Path:
-        image = render_kinetic_frame(segment, tone=tone)
+        background = None
+        source = screenshot_for_segment(self.references, segment.index)
+        if source is not None:
+            with Image.open(source) as raw:
+                background = fit_cover(raw.convert("RGB"), FRAME_WIDTH, FRAME_HEIGHT)
+        image = render_kinetic_frame(segment, tone=tone, background=background)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         image.save(output_path, format="PNG")
         return output_path
@@ -71,10 +81,25 @@ class ComfyUIVisualEngine:
         base_url: str | None = None,
         model: str | None = None,
         fallback: VisualEngine | None = None,
+        loras: list[dict] | None = None,
+        denoise: float = 0.6,
+        style: str | None = None,
+        references: list[Path] | None = None,
+        clip: str | None = None,
+        vae: str | None = None,
+        strict: bool = False,
     ) -> None:
         self.base_url = base_url
         self.model = model
-        self.fallback = fallback or KineticVisualEngine()
+        self.fallback = fallback
+        self.loras = list(loras or [])
+        self.denoise = denoise
+        self.style = style
+        self.references = list(references or [])
+        self.clip = clip
+        self.vae = vae
+        self.strict = strict
+        self.warnings: list[str] = []
         self._catalog: dict | None = None
 
     def available(self) -> bool:
@@ -90,13 +115,23 @@ class ComfyUIVisualEngine:
     def render_segment(self, segment: ReelSegment, output_path: Path, *, tone: str) -> Path:
         try:
             return self._render_comfy(segment, output_path, tone=tone)
-        except (ComfyUIError, ValueError, OSError, RuntimeError):
+        except (ComfyUIError, ValueError, OSError, RuntimeError) as exc:
+            if self.strict or self.fallback is None:
+                raise ComfyUIError(str(exc)) from exc
+            self.warnings.append(f"Segment {segment.index} fell back to kinetic frames: {exc}")
             return self.fallback.render_segment(segment, output_path, tone=tone)
 
     def _probe(self) -> dict:
         if self._catalog is None:
             try:
-                self._catalog = probe_comfyui(self.base_url)
+                live = probe_comfyui(self.base_url)
+                scanned = scan_comfy_assets(self.base_url)
+                live["vaes"] = list(scanned.get("vaes") or live.get("vaes") or [])
+                live["clips"] = list(scanned.get("clips") or live.get("clips") or [])
+                live["checkpoints"] = scanned.get("checkpoints") or live.get("checkpoints") or []
+                live["diffusion_models"] = scanned.get("diffusion_models") or live.get("diffusion_models") or []
+                live["loras"] = scanned.get("loras") or live.get("loras") or []
+                self._catalog = live
             except Exception:  # noqa: BLE001 - treat probe failures as offline
                 self._catalog = {"connected": False, "hint": "ComfyUI is offline."}
         return self._catalog
@@ -115,19 +150,28 @@ class ComfyUIVisualEngine:
                 family=family,
                 vaes=list(catalog.get("vaes") or []),
                 clips=list(catalog.get("clips") or []),
+                vae=self.vae,
+                clip=self.clip,
             )
-        prompt = (
-            f"{segment.visual_prompt}, vertical 9:16 composition, {tone} mood, "
-            "no text, no watermark, high detail"
-        )
+        prompt = _segment_prompt(segment, tone=tone, style=self.style)
+        source_image = None
+        screenshot = screenshot_for_segment(self.references, segment.index)
+        if screenshot is not None:
+            prepared = output_path.parent / f"ref_{segment.index:02d}.png"
+            _prepare_reference_image(screenshot, prepared)
+            uploaded = upload_image(resolved, prepared.name, prepared.read_bytes(), "image/png")
+            source_image = uploaded["name"]
         workflow = build_workflow(
             prompt=prompt,
             negative_prompt="text, watermark, logo, blurry, low quality, extra limbs",
             model=model,
             model_type=model_type,
+            loras=self.loras,
+            source_image=source_image,
             quality="draft",
             aspect="9:16",
             batch_size=1,
+            denoise=self.denoise if source_image else 1.0,
             vae=vae,
             clip=clip,
             clips=clips,
@@ -139,7 +183,7 @@ class ComfyUIVisualEngine:
             raise ComfyUIError("ComfyUI returned no image for this segment.")
         source = tmp_dir / str(images[0]["filename"])
         with Image.open(source) as raw:
-            frame = raw.convert("RGB").resize((FRAME_WIDTH, FRAME_HEIGHT), Image.Resampling.LANCZOS)
+            frame = fit_cover(raw.convert("RGB"), FRAME_WIDTH, FRAME_HEIGHT)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         frame.save(output_path, format="PNG")
         return output_path
@@ -160,14 +204,31 @@ def select_visual_engine(
     *,
     comfyui_url: str | None = None,
     comfyui_model: str | None = None,
+    loras: list[dict] | None = None,
+    denoise: float = 0.6,
+    style: str | None = None,
+    references: list[Path] | None = None,
+    clip: str | None = None,
+    vae: str | None = None,
 ) -> VisualEngine:
-    kinetic = KineticVisualEngine()
     requested = (name or "auto").strip().lower()
+    kinetic = KineticVisualEngine(references=references)
     if requested == "kinetic":
         return kinetic
-    comfy = ComfyUIVisualEngine(base_url=comfyui_url, model=comfyui_model, fallback=kinetic)
+    comfy = ComfyUIVisualEngine(
+        base_url=comfyui_url,
+        model=comfyui_model,
+        fallback=None if requested == "comfyui" else kinetic,
+        loras=loras,
+        denoise=denoise,
+        style=style,
+        references=references,
+        clip=clip,
+        vae=vae,
+        strict=requested == "comfyui",
+    )
     if requested == "comfyui":
-        return comfy if comfy.available() else kinetic
+        return comfy
     return comfy if comfy.available() else kinetic
 
 
@@ -175,25 +236,68 @@ def render_plan_frames(
     plan: ReelPlan,
     output_dir: Path,
     engine: VisualEngine,
-) -> tuple[list[Path], str]:
+    *,
+    on_progress: object | None = None,
+) -> tuple[list[Path], str, list[str]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     used = engine.id
-    for segment in plan.segments:
+    warnings: list[str] = []
+    total = max(1, len(plan.segments))
+    for offset, segment in enumerate(plan.segments, start=1):
+        if callable(on_progress):
+            on_progress(offset, total, segment)
         path = output_dir / f"frame_{segment.index:02d}.png"
         engine.render_segment(segment, path, tone=plan.tone)
         if not path.is_file():
+            if getattr(engine, "strict", False):
+                raise ComfyUIError(f"ComfyUI did not write a frame for segment {segment.index}.")
             KineticVisualEngine().render_segment(segment, path, tone=plan.tone)
             used = "kinetic"
+            warnings.append(f"Segment {segment.index} used kinetic frames because no image was written.")
         paths.append(path)
-    return paths, used
+    warnings.extend(list(getattr(engine, "warnings", []) or []))
+    if warnings and used == engine.id and engine.id == "comfyui":
+        used = "comfyui"
+    return paths, used, warnings
 
 
-def render_kinetic_frame(segment: ReelSegment, *, tone: str = "energetic") -> Image.Image:
+def fit_cover(image: Image.Image, width: int, height: int) -> Image.Image:
+    """Scale and center-crop an image to width×height without stretching."""
+    src_w, src_h = image.size
+    if src_w <= 0 or src_h <= 0:
+        return Image.new("RGB", (width, height), (8, 10, 16))
+    scale = max(width / src_w, height / src_h)
+    resized = image.resize(
+        (max(1, round(src_w * scale)), max(1, round(src_h * scale))),
+        Image.Resampling.LANCZOS,
+    )
+    left = max(0, (resized.width - width) // 2)
+    top = max(0, (resized.height - height) // 2)
+    return resized.crop((left, top, left + width, top + height))
+
+
+def screenshot_for_segment(references: list[Path], index: int) -> Path | None:
+    if not references:
+        return None
+    return references[index % len(references)]
+
+
+def render_kinetic_frame(
+    segment: ReelSegment,
+    *,
+    tone: str = "energetic",
+    background: Image.Image | None = None,
+) -> Image.Image:
     palette = PALETTES.get(tone, PALETTES["energetic"])
     bg, accent, accent2 = palette
-    image = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), bg)
-    _paint_gradient(image, bg, accent)
+    if background is not None:
+        image = fit_cover(background.convert("RGB"), FRAME_WIDTH, FRAME_HEIGHT)
+        wash = Image.new("RGB", image.size, bg)
+        image = Image.blend(image, wash, 0.38)
+    else:
+        image = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), bg)
+        _paint_gradient(image, bg, accent)
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay, "RGBA")
     seed = (segment.index + 1) * 37
@@ -222,6 +326,26 @@ def _paint_gradient(image: Image.Image, start: tuple[int, int, int], end: tuple[
     wash = Image.new("RGB", image.size, end)
     mask = Image.linear_gradient("L").resize(image.size)
     image.paste(Image.composite(wash, base, mask))
+
+
+def _segment_prompt(segment: ReelSegment, *, tone: str, style: str | None) -> str:
+    parts = [
+        segment.visual_prompt,
+        "vertical 9:16 composition",
+        f"{tone} mood",
+        "no text, no watermark, high detail",
+    ]
+    if style:
+        parts.insert(1, style)
+    return ", ".join(part for part in parts if part)
+
+
+def _prepare_reference_image(source: Path, destination: Path) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(source) as raw:
+        frame = fit_cover(raw.convert("RGB"), 768, 1344)
+    frame.save(destination, format="PNG")
+    return destination
 
 
 def _pick_model(catalog: dict, requested: str | None) -> tuple[str, str]:

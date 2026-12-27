@@ -31,6 +31,17 @@ class CaptionChunk(BaseModel):
     highlight_word: str = ""
 
 
+class ReelLoraSpec(BaseModel):
+    name: str = Field(..., min_length=1)
+    strength_model: float = 0.8
+    strength_clip: float = 0.8
+
+
+class ReelReferenceImage(BaseModel):
+    filename: str = "screenshot.png"
+    data_url: str = Field(..., min_length=1)
+
+
 class ReelRequest(BaseModel):
     script: str = ""
     hook: str | None = None
@@ -43,6 +54,14 @@ class ReelRequest(BaseModel):
     visual_engine: VisualEngineName = "auto"
     hook_override: str | None = None
     comfyui_model: str | None = None
+    comfyui_url: str | None = None
+    comfyui_loras: list[ReelLoraSpec] = Field(default_factory=list)
+    comfyui_clip: str | None = None
+    comfyui_vae: str | None = None
+    visual_denoise: float = Field(default=0.6, ge=0.05, le=1.0)
+    visual_style: str | None = None
+    reference_ids: list[str] = Field(default_factory=list)
+    reference_images: list[ReelReferenceImage] = Field(default_factory=list)
     llm_model: str = "auto"
     provider: str | None = None
     model: str | None = None
@@ -53,7 +72,7 @@ class ReelRequest(BaseModel):
     def _strip_script(cls, value: str) -> str:
         return (value or "").strip()
 
-    @field_validator("hook", "body", "cta", "hook_override")
+    @field_validator("hook", "body", "cta", "hook_override", "visual_style", "comfyui_clip", "comfyui_vae", "comfyui_url")
     @classmethod
     def _blank_optional_to_none(cls, value: str | None) -> str | None:
         if value is None:

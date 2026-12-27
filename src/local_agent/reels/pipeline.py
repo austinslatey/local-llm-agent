@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -73,9 +74,32 @@ class ReelPipeline:
         )
         _write_json(job_dir / "plan.json", plan.model_dump())
 
-        emit("visuals", 60, "Creating 9:16 visuals")
-        visual = select_visual_engine(request.visual_engine, comfyui_model=request.comfyui_model)
-        frames, visual_used = render_plan_frames(plan, job_dir / "frames", visual)
+        references = materialize_reel_references(request, job_dir / "references", self.settings.workspace)
+        emit("visuals", 55, "Creating 9:16 visuals")
+        visual = select_visual_engine(
+            request.visual_engine,
+            comfyui_url=request.comfyui_url,
+            comfyui_model=request.comfyui_model,
+            loras=[item.model_dump() for item in request.comfyui_loras],
+            denoise=request.visual_denoise,
+            style=request.visual_style,
+            references=references,
+            clip=request.comfyui_clip,
+            vae=request.comfyui_vae,
+        )
+
+        def on_visual(index: int, total: int, segment) -> None:
+            span = 16
+            progress = 55 + int(span * (index - 1) / max(1, total))
+            engine_label = "ComfyUI" if visual.id == "comfyui" else "kinetic"
+            emit("visuals", progress, f"{engine_label} scene {index}/{total}: {segment.text[:72]}")
+
+        frames, visual_used, visual_warnings = render_plan_frames(
+            plan,
+            job_dir / "frames",
+            visual,
+            on_progress=on_visual,
+        )
 
         emit("music", 72, "Mixing background music")
         music_path = resolve_music_track(
@@ -97,10 +121,11 @@ class ReelPipeline:
             work_dir=job_dir / "render",
             output_path=output,
         )
+        notes = [item for item in (tts_note, *visual_warnings) if item]
         meta = {
             "visual_engine_used": visual_used,
             "tts_engine_used": tts_used,
-            "note": tts_note or "",
+            "note": " ".join(notes),
         }
         emit("done", 100, "Reel ready", **meta)
         return plan, output, meta
@@ -345,6 +370,64 @@ def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
         context_window=settings.context_window,
         compact_at_tokens=settings.compact_at_tokens,
     )
+
+
+SAFE_REFERENCE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def references_dir(workspace: Path) -> Path:
+    path = workspace / "reels" / "references"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_reel_reference(workspace: Path, filename: str, image_bytes: bytes) -> dict[str, str]:
+    suffix = Path(filename or "screenshot.png").suffix.lower() or ".png"
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        suffix = ".png"
+    ref_id = uuid.uuid4().hex[:12]
+    stored = f"{ref_id}{suffix}"
+    destination = references_dir(workspace) / stored
+    destination.write_bytes(image_bytes)
+    return {
+        "id": stored,
+        "filename": stored,
+        "url": f"/api/reels/references/{stored}",
+    }
+
+
+def resolve_reel_reference(workspace: Path, ref_id: str) -> Path:
+    if not ref_id or not SAFE_REFERENCE_ID.fullmatch(ref_id) or ".." in ref_id:
+        raise ValueError("Invalid reference image id.")
+    root = references_dir(workspace).resolve()
+    candidate = (root / ref_id).resolve()
+    candidate.relative_to(root)
+    if not candidate.is_file():
+        raise FileNotFoundError("Reference screenshot not found.")
+    return candidate
+
+
+def materialize_reel_references(request: ReelRequest, dest_dir: Path, workspace: Path) -> list[Path]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for ref_id in request.reference_ids:
+        source = resolve_reel_reference(workspace, ref_id)
+        target = dest_dir / source.name
+        shutil.copy2(source, target)
+        paths.append(target)
+    for index, item in enumerate(request.reference_images):
+        raw = item.data_url
+        encoded = raw.partition(",")[2] if raw.startswith("data:") else raw
+        image_bytes = base64.b64decode(encoded, validate=False)
+        if not image_bytes:
+            raise ValueError("Reference screenshot data is empty.")
+        suffix = Path(item.filename or "screenshot.png").suffix.lower() or ".png"
+        if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            suffix = ".png"
+        target = dest_dir / f"inline_{index:02d}{suffix}"
+        target.write_bytes(image_bytes)
+        paths.append(target)
+    return paths
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
