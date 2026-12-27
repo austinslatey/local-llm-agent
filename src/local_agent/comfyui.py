@@ -964,10 +964,46 @@ def save_comfyui_config(
     return current
 
 
+def _local_appdata_dir() -> Path:
+    home = Path.home()
+    return Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+
+
+def _comfy_desktop_install_roots() -> list[Path]:
+    """Return Comfy Desktop install parent folders for Windows, macOS, and Linux."""
+    home = Path.home()
+    local_app = _local_appdata_dir()
+    raw = [
+        local_app / "Comfy-Desktop" / "ComfyUI-Installs",
+        home / "ComfyUI-Installs",
+        home / "Library" / "Application Support" / "Comfy-Desktop" / "ComfyUI-Installs",
+        home / ".local" / "share" / "Comfy-Desktop" / "ComfyUI-Installs",
+    ]
+    return _unique_paths(raw)
+
+
+def _desktop_comfyui_candidates() -> list[Path]:
+    """Return Comfy Desktop ComfyUI folders, including the default named install."""
+    candidates: list[Path] = []
+    for installs_root in _comfy_desktop_install_roots():
+        candidates.append(installs_root / "ComfyUI" / "ComfyUI")
+        candidates.append(installs_root / "ComfyUI")
+        if not installs_root.is_dir():
+            continue
+        try:
+            children = sorted(path for path in installs_root.iterdir() if path.is_dir())
+        except OSError:
+            continue
+        for child in children:
+            candidates.append(child / "ComfyUI")
+            candidates.append(child)
+    return _unique_paths(candidates)
+
+
 def candidate_comfyui_dirs() -> list[Path]:
     """Return common Windows and POSIX ComfyUI install locations."""
     home = Path.home()
-    local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+    local_app = _local_appdata_dir()
     raw = [
         os.environ.get("COMFYUI_DIR") or "",
         r"C:\ComfyUI_windows_portable",
@@ -982,19 +1018,41 @@ def candidate_comfyui_dirs() -> list[Path]:
         str(home / "comfyui"),
         "/opt/ComfyUI",
     ]
-    seen: set[str] = set()
-    paths: list[Path] = []
-    for item in raw:
-        cleaned = str(item or "").strip()
-        if not cleaned:
-            continue
-        path = Path(cleaned).expanduser()
-        key = str(path)
-        if key in seen:
-            continue
-        seen.add(key)
-        paths.append(path)
+    paths = _unique_paths(Path(item).expanduser() for item in raw if str(item or "").strip())
+    paths.extend(path for path in _desktop_comfyui_candidates() if path not in paths)
     return paths
+
+
+def detect_comfyui_shared_models_dir(comfyui_dir: str | Path | None = None) -> Path | None:
+    """Find the Comfy Desktop shared models folder, if it exists."""
+    candidates: list[Path] = []
+    if comfyui_dir:
+        root = Path(comfyui_dir).expanduser()
+        candidates.extend(
+            [
+                root / ".." / ".." / "ComfyUI-Shared" / "models",
+                root / ".." / ".." / ".." / "ComfyUI-Shared" / "models",
+            ]
+        )
+        for parent in (root, *root.parents):
+            candidates.append(parent / "ComfyUI-Shared" / "models")
+            if parent.name == "ComfyUI-Installs":
+                candidates.append(parent.parent / "ComfyUI-Shared" / "models")
+                break
+    local_app = _local_appdata_dir()
+    home = Path.home()
+    candidates.extend(
+        [
+            local_app / "Comfy-Desktop" / "ComfyUI-Shared" / "models",
+            home / "ComfyUI-Shared" / "models",
+            home / "Library" / "Application Support" / "Comfy-Desktop" / "ComfyUI-Shared" / "models",
+            home / ".local" / "share" / "Comfy-Desktop" / "ComfyUI-Shared" / "models",
+        ]
+    )
+    for candidate in _unique_paths(candidates):
+        if candidate.is_dir():
+            return candidate.resolve()
+    return None
 
 
 def detect_comfyui_installs() -> list[dict[str, Any]]:
@@ -1110,8 +1168,8 @@ def scan_disk_assets(
 
 def scan_comfy_assets(base_url: str | None = None) -> dict[str, Any]:
     """Return live ComfyUI catalog data plus a direct disk scan."""
-    config = load_comfyui_config()
-    catalog = probe_comfyui(base_url or config.get("comfyui_url"))
+    config = _effective_comfyui_paths()
+    catalog = probe_comfyui(base_url or load_comfyui_config().get("comfyui_url"))
     disk = scan_disk_assets(
         comfyui_dir=config.get("comfyui_dir"),
         models_dir=config.get("comfyui_models_dir"),
@@ -1166,9 +1224,8 @@ class ComfyUIManager:
     def config_payload(self) -> dict[str, Any]:
         saved = load_comfyui_config()
         detected = detect_comfyui_installs()
-        comfyui_dir = str(saved.get("comfyui_dir") or "")
-        if not comfyui_dir and detected:
-            comfyui_dir = str(detected[0]["root"])
+        paths = _effective_comfyui_paths(saved=saved, detected=detected)
+        comfyui_dir = str(paths.get("comfyui_dir") or "")
         url = str(saved.get("comfyui_url") or os.getenv("COMFYUI_BASE_URL") or DEFAULT_COMFYUI_URL)
         reachable = _url_reachable(url)
         managed = self.managed_running()
@@ -1176,7 +1233,7 @@ class ComfyUIManager:
         return {
             "ok": True,
             "comfyui_dir": comfyui_dir,
-            "comfyui_models_dir": str(saved.get("comfyui_models_dir") or ""),
+            "comfyui_models_dir": str(paths.get("comfyui_models_dir") or ""),
             "comfyui_url": url,
             "comfyui_extra_args": saved.get("comfyui_extra_args") or "",
             "detected_installs": detected,
@@ -1230,6 +1287,11 @@ class ComfyUIManager:
 
         extra_config = None
         models_root = str(saved.get("comfyui_models_dir") or models_dir or "").strip()
+        if not models_root:
+            shared = detect_comfyui_shared_models_dir(saved.get("comfyui_dir") or install["root"])
+            if shared:
+                models_root = str(shared)
+                save_comfyui_config(comfyui_models_dir=models_root)
         if models_root:
             extra_config = write_extra_model_paths(Path(models_root))
 
@@ -1352,10 +1414,16 @@ def _detect_python(install_root: Path, comfy_root: Path) -> Path | None:
         comfy_root / ".venv" / "Scripts" / "python.exe",
         install_root / "venv" / "Scripts" / "python.exe",
         install_root / ".venv" / "Scripts" / "python.exe",
+        comfy_root.parent / "standalone-env" / "python.exe",
+        install_root / "standalone-env" / "python.exe",
         comfy_root / "venv" / "bin" / "python",
         comfy_root / ".venv" / "bin" / "python",
         install_root / "venv" / "bin" / "python",
         install_root / ".venv" / "bin" / "python",
+        comfy_root.parent / "standalone-env" / "bin" / "python",
+        install_root / "standalone-env" / "bin" / "python",
+        comfy_root.parent / "standalone-env" / "python",
+        install_root / "standalone-env" / "python",
     ]
     for path in candidates:
         if path.is_file():
@@ -1370,7 +1438,8 @@ def _install_kind(install_root: Path, python: Path | None) -> str:
         install_root / "python_embedded" / "python.exe"
     ).is_file():
         return "portable"
-    if python and "venv" in str(python).replace("\\", "/"):
+    python_text = str(python).replace("\\", "/") if python else ""
+    if "venv" in python_text or "standalone-env" in python_text:
         return "venv"
     return "system"
 
@@ -1393,6 +1462,10 @@ def _model_roots(
         if (extra / "models").is_dir() and not any((extra / name).is_dir() for name in EXTRA_PATH_KEYS):
             extra = extra / "models"
         roots.append(extra)
+    elif not models_dir:
+        shared = detect_comfyui_shared_models_dir(comfyui_dir)
+        if shared:
+            roots.append(shared)
     unique: list[Path] = []
     seen: set[str] = set()
     for root in roots:
@@ -1402,6 +1475,38 @@ def _model_roots(
         seen.add(key)
         unique.append(root)
     return unique
+
+
+def _unique_paths(paths: Any) -> list[Path]:
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for item in paths:
+        path = item if isinstance(item, Path) else Path(item)
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
+def _effective_comfyui_paths(
+    *,
+    saved: dict[str, Any] | None = None,
+    detected: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Fill empty saved ComfyUI paths from auto-detected installs and shared models."""
+    stored = saved if saved is not None else load_comfyui_config()
+    installs = detected if detected is not None else detect_comfyui_installs()
+    comfyui_dir = str(stored.get("comfyui_dir") or "").strip()
+    if not comfyui_dir and installs:
+        comfyui_dir = str(installs[0]["root"])
+    models_dir = str(stored.get("comfyui_models_dir") or "").strip()
+    if not models_dir:
+        shared = detect_comfyui_shared_models_dir(comfyui_dir or None)
+        if shared:
+            models_dir = str(shared)
+    return {"comfyui_dir": comfyui_dir, "comfyui_models_dir": models_dir}
 
 
 def _scan_model_files(folder: Path) -> list[str]:
