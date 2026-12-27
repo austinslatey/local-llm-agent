@@ -214,8 +214,8 @@ The screenshots show an update from `v0.1.2` to `v0.1.3`.
 ### Cut a new Windows `.exe` release
 
 ```bash
-git tag v0.1.7
-git push origin v0.1.7
+git tag v0.1.8
+git push origin v0.1.8
 ```
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
@@ -262,9 +262,10 @@ Open **Reels Generator**, paste a script, set the duration slider (15–45 secon
 Local setup:
 
 - **FFmpeg** is required for the final MP4. Install it and keep `ffmpeg` on PATH. Windows builds: [gyan.dev FFmpeg](https://www.gyan.dev/ffmpeg/builds/).
-- **Voiceover** prefers local engines: Piper (`piper` on PATH plus `PIPER_VOICE_MODEL`), then Windows SAPI / macOS `say` / `espeak-ng` / `pyttsx3`. `edge-tts` is optional and labeled **Online · Free**; it is used only when selected. If no speech engine is present, a timed silent track still lets rendering finish.
-- **Visuals** use ComfyUI when it is running (9:16 frames, then scaled to 1080×1920). Otherwise the built-in kinetic engine draws offline Pillow frames, so the tab works with no GPU.
-- **Planner** asks the current Ollama / LM Studio model for a timed breakdown and falls back to a deterministic splitter if the local LLM is offline.
+- **Voiceover** prefers local engines: installed Piper neural voices, then each Windows SAPI / macOS `say` / `espeak-ng` / `pyttsx3` voice by name. Open **Voices & Visual Models (Fitted to Your Hardware)** to install curated Piper voices locally. `edge-tts` is optional and labeled **Online · Free**; it is used only when selected. If no speech engine is present, a timed silent track still lets rendering finish.
+- **Visuals** use ComfyUI when it is running (9:16 frames, then scaled to 1080×1920). The same hardware panel recommends Flux, SDXL Lightning/Turbo, or SD 1.5 checkpoints for the detected GPU. Otherwise the built-in kinetic engine draws offline Pillow frames, so the tab works with no GPU.
+- **Planner** keeps each script sentence as its own beat, preserves punctuation and hyphens, and falls back to that sentence-preserving splitter if the local LLM drops or fuses the user's wording.
+- **Download .mp4** copies the finished reel into your real Downloads folder, which works in the Windows desktop app as well as a local browser. **Copy Segments & Captions** copies the timed breakdown.
 - Drop custom `.wav` / `.mp3` beds into `<workspace>/reels/music/<mood>/` (`upbeat`, `lofi`, `cinematic`, `hype`) to replace the procedural soundtrack.
 
 Engines are modular (`TTSEngine`, `VisualEngine`) so a later voice or renderer can be swapped without changing the UI.
