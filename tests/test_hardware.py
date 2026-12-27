@@ -204,6 +204,8 @@ def test_api_hardware_returns_recommendations(sample_workspace: Path, tmp_path: 
     settings = load_settings(workspace=sample_workspace, runs_dir=tmp_path / "runs")
     with TestClient(create_app(settings)) as client:
         response = client.get("/api/hardware")
+        html = client.get("/").text
+        script = client.get("/static/app.js").text
     assert response.status_code == 200
     payload = response.json()
     assert payload["ok"] is True
@@ -215,6 +217,8 @@ def test_api_hardware_returns_recommendations(sample_workspace: Path, tmp_path: 
     assert payload["recommendations"]
     assert payload["top_pick"]["ollama_tag"]
     assert payload["top_pick"]["pull_command"].startswith("ollama pull ")
+    assert "Hardware &amp; Models" in html
+    assert "Install" in script
 
 
 def test_cli_hardware_json_output() -> None:

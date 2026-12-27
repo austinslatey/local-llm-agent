@@ -189,5 +189,24 @@ def test_index_serves_ui(client: TestClient) -> None:
     assert "Update" in response.text
     assert "New Chat" in response.text
     assert "thinking" in response.text.lower()
+    assert "Mock mode" not in response.text
+    assert "Sign in with Google" in response.text
+    assert "CONTEXT WINDOW" in response.text
+    assert "Settings" in response.text
     assert "Copy prompt" in client.get("/static/app.js").text
+    assert "mock-toggle" not in client.get("/static/app.js").text
     assert client.get("/static/app.js").status_code == 200
+
+
+def test_live_workspace_starts_empty(tmp_path: Path) -> None:
+    workspace = tmp_path / "live-workspace"
+    settings = load_settings(workspace=workspace, runs_dir=tmp_path / "runs", live=True)
+    with TestClient(create_app(settings)) as client:
+        payload = client.get("/api/workspace").json()
+        paths = {item["path"] for item in payload["files"]}
+        assert "inbox/2026-12-23-customer-bug.md" not in paths
+        assert "notes/project-atlas.md" not in paths
+        assert payload["tasks"] == []
+        usage = client.post("/api/context/usage", json={"history": [], "context_window": 8192})
+        assert usage.status_code == 200
+        assert usage.json()["context_usage"]["window"] == 8192

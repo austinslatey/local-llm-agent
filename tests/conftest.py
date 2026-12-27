@@ -21,9 +21,13 @@ _EMAIL_ENV = (
 
 
 @pytest.fixture(autouse=True)
-def _clear_email_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clear_email_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for key in _EMAIL_ENV:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("GOOGLE_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_OAUTH_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("LOCAL_AGENT_LIVE_MAILBOX", raising=False)
+    monkeypatch.setenv("LOCAL_AGENT_DATA_DIR", str(tmp_path / "appdata"))
 
 
 @pytest.fixture
