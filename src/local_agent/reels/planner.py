@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from typing import Any
 
@@ -12,19 +11,23 @@ import httpx
 from local_agent.config import Settings
 from local_agent.reels.models import CaptionChunk, ReelPlan, ReelRequest, ReelSegment
 
-HOOK_MIN = 2.0
-HOOK_MAX = 3.0
-HOOK_DEFAULT = 2.5
-SEGMENT_MIN = 2.5
-SEGMENT_MAX = 4.5
-SEGMENT_TARGET = 3.3
+HOOK_MIN = 2.5
+HOOK_MAX = 4.5
+LONG_SENTENCE_WORDS = 18
+MIN_CLAUSE_WORDS = 5
 LLM_TIMEOUT = httpx.Timeout(connect=2.0, read=8.0, write=5.0, pool=2.0)
 MOTIONS = ("zoom_in", "punch_zoom", "pan_left", "zoom_out", "pan_right")
 TRANSITIONS = ("cut", "fade", "wipeleft", "slideup")
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
-_CLAUSE_SPLIT = re.compile(r"\s*(?:;|:|—|--|,)\s+")
-_WORD = re.compile(r"[A-Za-z0-9']+")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_WORD = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
+_CLAUSE_PATTERNS = (
+    re.compile(r",\s+and\s+", re.IGNORECASE),
+    re.compile(r",\s+but\s+", re.IGNORECASE),
+    re.compile(r";\s+"),
+    re.compile(r"\s+[—–]\s+"),
+    re.compile(r",\s+"),
+)
 
 
 def plan_reel(request: ReelRequest, settings: Settings | None = None) -> ReelPlan:
@@ -36,16 +39,13 @@ def plan_reel(request: ReelRequest, settings: Settings | None = None) -> ReelPla
 
 
 def plan_reel_heuristic(request: ReelRequest) -> ReelPlan:
-    """Deterministic sentence/clause planner used when no local LLM is reachable."""
-    hook = _hook_text(request)
-    body = _body_text(request.script, hook)
-    units = _split_units(body) or _split_units(request.script) or [request.script.strip()]
-    hook_duration = _hook_duration(request.duration_seconds)
-    remaining = max(0.0, float(request.duration_seconds) - hook_duration)
-    body_count = _segment_count(remaining)
-    body_texts = _fit_units(units, body_count)
-    durations = [hook_duration, *_spread_durations(remaining, body_count)]
-    texts = [hook, *body_texts]
+    """Deterministic sentence-preserving planner used when no local LLM is reachable."""
+    sentences = split_script_sentences(request.script)
+    hook = _hook_text(request, sentences)
+    body_units = _body_units(request, sentences, hook)
+    units = _expand_long_sentences(body_units)
+    texts = [hook, *units] if units else [hook]
+    durations = allocate_durations(texts, float(request.duration_seconds))
     return _assemble_plan(
         request,
         hook_text=hook,
@@ -88,8 +88,49 @@ def realign_plan_to_audio(plan: ReelPlan, segment_durations: list[float], target
     return plan.model_copy(update={"segments": segments, "target_duration": int(round(target_duration))})
 
 
+def split_script_sentences(script: str) -> list[str]:
+    """Split a script into complete sentences and non-empty lines, keeping punctuation."""
+    units: list[str] = []
+    raw = (script or "").strip()
+    if not raw:
+        return []
+    lines = [line.strip() for line in raw.splitlines()]
+    if not any(lines):
+        lines = [raw]
+    for line in lines:
+        if not line:
+            continue
+        pieces = [part.strip() for part in _SENTENCE_SPLIT.split(line) if part.strip()]
+        units.extend(pieces or [line])
+    return units
+
+
+def spoken_words(text: str) -> list[str]:
+    """Return spoken word tokens while keeping hyphenated compounds intact."""
+    return _WORD.findall(text or "")
+
+
+def allocate_durations(texts: list[str], target_duration: float) -> list[float]:
+    """Share the exact target duration across beats in proportion to spoken length."""
+    if not texts:
+        return []
+    target = float(target_duration)
+    weights = [max(1, len(spoken_words(text) or text.split())) for text in texts]
+    if len(texts) == 1:
+        return [round(target, 3)]
+    total_weight = sum(weights) or 1
+    hook = target * (weights[0] / total_weight)
+    hook = min(HOOK_MAX, max(HOOK_MIN, hook))
+    hook = min(hook, max(HOOK_MIN, target - 0.8 * (len(texts) - 1)))
+    remaining = max(0.05 * (len(texts) - 1), target - hook)
+    body_weights = weights[1:]
+    body_total = sum(body_weights) or 1
+    body = [remaining * (weight / body_total) for weight in body_weights]
+    return _normalize_durations([hook, *body], target)
+
+
 def build_caption_chunks(text: str, start_sec: float, end_sec: float) -> list[CaptionChunk]:
-    """Group words into 2–4 word TikTok-style caption chunks."""
+    """Group 2–4 natural words per chunk and keep original punctuation attached."""
     words = [part for part in re.split(r"\s+", (text or "").strip()) if part]
     if not words:
         return []
@@ -98,11 +139,10 @@ def build_caption_chunks(text: str, start_sec: float, end_sec: float) -> list[Ca
     while index < len(words):
         remaining = len(words) - index
         if remaining <= 4:
-            take = remaining if remaining != 1 or not groups else 1
             if remaining == 1 and groups and len(groups[-1]) < 4:
                 groups[-1].append(words[index])
                 break
-            groups.append(words[index : index + take])
+            groups.append(words[index:])
             break
         take = 3 if remaining % 3 != 1 else 4
         take = min(4, max(2, take))
@@ -115,17 +155,46 @@ def build_caption_chunks(text: str, start_sec: float, end_sec: float) -> list[Ca
     for group_index, group in enumerate(groups):
         share = duration * (len(group) / total_words)
         chunk_end = end_sec if group_index == len(groups) - 1 else min(end_sec, cursor + share)
-        highlight = max(group, key=len)
+        highlight = max(group, key=lambda item: len(item.strip(".,!?;:—–")))
         chunks.append(
             CaptionChunk(
                 text=" ".join(group),
                 start_sec=round(cursor, 3),
                 end_sec=round(chunk_end, 3),
-                highlight_word=highlight.strip(".,!?;:"),
+                highlight_word=highlight.strip(".,!?;:—–"),
             )
         )
         cursor = chunk_end
     return chunks
+
+
+def plan_matches_script(plan: ReelPlan, script: str, *, hook_override: str | None = None) -> bool:
+    """Return True when planned beats keep the user's wording, punctuation, and sentence breaks."""
+    sentences = split_script_sentences(script)
+    if not sentences or not plan.segments:
+        return False
+    planned_texts = [segment.text.strip() for segment in plan.segments if segment.text.strip()]
+    if not planned_texts:
+        return False
+    original_words = spoken_words(" ".join(sentences if not hook_override else [hook_override, *sentences]))
+    planned_words = spoken_words(" ".join(planned_texts))
+    if hook_override:
+        override_words = spoken_words(hook_override)
+        script_words = spoken_words(script)
+        if planned_words[: len(override_words)] != override_words:
+            return False
+        planned_words = planned_words[len(override_words) :]
+        original_words = script_words
+    if planned_words != original_words:
+        return False
+    joined_plan = " ".join(planned_texts)
+    for sentence in sentences:
+        if sentence not in joined_plan and not _sentence_covered(sentence, planned_texts):
+            return False
+        for mark in (".", ",", "!", "?", "—", "–", "-", ";"):
+            if mark in sentence and mark not in joined_plan:
+                return False
+    return not _fuses_sentences(planned_texts, sentences)
 
 
 def _plan_with_llm(request: ReelRequest, settings: Settings) -> ReelPlan | None:
@@ -134,13 +203,12 @@ def _plan_with_llm(request: ReelRequest, settings: Settings) -> ReelPlan | None:
         return None
     try:
         parsed = _extract_json(payload)
-        hook = str(parsed.get("hook_text") or "").strip() or _hook_text(request)
+        hook = str(parsed.get("hook_text") or "").strip() or _hook_text(request, split_script_sentences(request.script))
         raw_segments = parsed.get("segments")
         if not isinstance(raw_segments, list) or not raw_segments:
             return None
         texts: list[str] = [hook]
         prompts: list[str] = [_visual_prompt(hook, request.tone, True)]
-        hinted: list[float] = []
         for item in raw_segments:
             if not isinstance(item, dict):
                 continue
@@ -154,32 +222,20 @@ def _plan_with_llm(request: ReelRequest, settings: Settings) -> ReelPlan | None:
                 continue
             texts.append(text)
             prompts.append(str(item.get("visual_prompt") or "").strip() or _visual_prompt(text, request.tone, False))
-            duration = item.get("duration_sec")
-            if isinstance(duration, int | float) and duration > 0:
-                hinted.append(float(duration))
-        if len(texts) < 2:
+        if len(texts) < 1:
             return None
-        hook_duration = _hook_duration(request.duration_seconds)
-        remaining = max(0.0, float(request.duration_seconds) - hook_duration)
-        body_count = len(texts) - 1
-        if hinted and len(hinted) == body_count:
-            body_durations = _normalize_durations(hinted, remaining)
-            body_durations = _clamp_and_renormalize(body_durations, remaining)
-        else:
-            target_count = _segment_count(remaining)
-            if body_count != target_count:
-                texts = [hook, *_fit_units(texts[1:], target_count)]
-                prompts = [prompts[0], *_fit_units(prompts[1:] or texts[1:], target_count)]
-                body_count = target_count
-            body_durations = _spread_durations(remaining, body_count)
-        return _assemble_plan(
+        durations = allocate_durations(texts, float(request.duration_seconds))
+        plan = _assemble_plan(
             request,
             hook_text=hook,
             texts=texts,
-            durations=[hook_duration, *body_durations],
+            durations=durations,
             visual_prompts=prompts,
             planner_source="local_llm",
         )
+        if not plan_matches_script(plan, request.script, hook_override=request.hook_override):
+            return None
+        return plan
     except (TypeError, ValueError, KeyError, json.JSONDecodeError):
         return None
 
@@ -188,13 +244,16 @@ def _llm_complete(settings: Settings, request: ReelRequest) -> str | None:
     instruction = (
         "You plan short vertical TikTok/Reels videos. Return ONLY JSON with keys "
         "hook_text (string) and segments (array). Each segment has text, visual_prompt, "
-        "and duration_sec. The first 2-3 seconds must be a punchy hook. Remaining "
-        f"segments should be fast 2.5-4.5s beats that fill exactly {request.duration_seconds} "
-        f"seconds. Tone: {request.tone}. Visual prompts should describe a 9:16 cinematic shot."
+        "and duration_sec. Copy the user's script wording exactly, including hyphens and "
+        "punctuation. Use the first sentence as the hook unless a hook override is given. "
+        "Each remaining sentence must stay its own complete beat. Never drop words, never "
+        "rewrite the script, and never glue the end of one sentence onto the next. "
+        f"Segment durations must fill exactly {request.duration_seconds} seconds in proportion "
+        f"to spoken word count. Tone: {request.tone}. Visual prompts should describe a 9:16 cinematic shot."
     )
     body = {
         "model": settings.model,
-        "temperature": 0.3,
+        "temperature": 0.2,
         "messages": [
             {"role": "system", "content": instruction},
             {
@@ -281,94 +340,114 @@ def _assemble_plan(
     )
 
 
-def _hook_text(request: ReelRequest) -> str:
+def _hook_text(request: ReelRequest, sentences: list[str]) -> str:
     if request.hook_override:
-        return _punchify(request.hook_override)
-    units = _split_units(request.script)
-    seed = units[0] if units else request.script.strip()
-    return _punchify(seed)
+        return request.hook_override.strip()
+    if sentences:
+        return sentences[0]
+    return (request.script or "").strip() or "Wait — watch this."
 
 
-def _body_text(script: str, hook: str) -> str:
-    stripped = script.strip()
-    if stripped.lower().startswith(hook.lower()):
-        return stripped[len(hook) :].strip(" \n-:")
-    units = _split_units(stripped)
-    if units and _punchify(units[0]).lower() == hook.lower():
-        return " ".join(units[1:]).strip()
-    return stripped
+def _body_units(request: ReelRequest, sentences: list[str], hook: str) -> list[str]:
+    if request.hook_override:
+        remaining = list(sentences)
+        if remaining and remaining[0].strip().lower() == hook.strip().lower():
+            remaining = remaining[1:]
+        return remaining
+    if sentences and sentences[0] == hook:
+        return sentences[1:]
+    if sentences:
+        return sentences[1:] if len(sentences) > 1 else []
+    leftover = (request.script or "").strip()
+    if leftover.lower().startswith(hook.lower()):
+        leftover = leftover[len(hook) :].strip()
+    return split_script_sentences(leftover)
 
 
-def _punchify(text: str) -> str:
-    words = [part for part in re.split(r"\s+", text.strip()) if part]
-    if not words:
-        return "Wait — watch this."
-    clipped = words[:12]
-    hook = " ".join(clipped).strip(" .,")
-    if hook[-1:] not in {"!", "?", "."}:
-        hook = f"{hook}."
-    return hook[0].upper() + hook[1:] if hook else "Wait — watch this."
+def _expand_long_sentences(sentences: list[str]) -> list[str]:
+    expanded: list[str] = []
+    for sentence in sentences:
+        expanded.extend(_split_long_sentence(sentence))
+    return expanded
 
 
-def _split_units(text: str) -> list[str]:
-    chunks: list[str] = []
-    for sentence in _SENTENCE_SPLIT.split(text or ""):
-        sentence = sentence.strip()
-        if not sentence:
+def _split_long_sentence(sentence: str) -> list[str]:
+    text = (sentence or "").strip()
+    if len(spoken_words(text)) <= LONG_SENTENCE_WORDS:
+        return [text] if text else []
+    split_at = _best_clause_split(text)
+    if split_at is None:
+        return [text]
+    left, right = split_at
+    return [*_split_long_sentence(left), *_split_long_sentence(right)]
+
+
+def _best_clause_split(sentence: str) -> tuple[str, str] | None:
+    midpoint = max(1, len(sentence) // 2)
+    best: tuple[int, str, str] | None = None
+    for pattern in _CLAUSE_PATTERNS:
+        for match in pattern.finditer(sentence):
+            left = sentence[: match.end()].strip()
+            right = sentence[match.end() :].strip()
+            if len(spoken_words(left)) < MIN_CLAUSE_WORDS or len(spoken_words(right)) < MIN_CLAUSE_WORDS:
+                continue
+            distance = abs(match.start() - midpoint)
+            if best is None or distance < best[0]:
+                best = (distance, left, right)
+        if best is not None:
+            return best[1], best[2]
+    return None
+
+
+def _sentence_covered(sentence: str, planned_texts: list[str]) -> bool:
+    target = spoken_words(sentence)
+    if not target:
+        return True
+    planned = spoken_words(" ".join(planned_texts))
+    return _contains_sequence(planned, target)
+
+
+def _contains_sequence(haystack: list[str], needle: list[str]) -> bool:
+    if not needle:
+        return True
+    limit = len(haystack) - len(needle) + 1
+    return any(haystack[index : index + len(needle)] == needle for index in range(max(0, limit)))
+
+
+def _fuses_sentences(planned_texts: list[str], sentences: list[str]) -> bool:
+    if len(sentences) < 2:
+        return False
+    for text in planned_texts:
+        hits = [index for index, sentence in enumerate(sentences) if _overlap_words(text, sentence)]
+        if len(hits) < 2:
             continue
-        clauses = [part.strip() for part in _CLAUSE_SPLIT.split(sentence) if part.strip()]
-        if len(clauses) > 1 and len(_WORD.findall(sentence)) > 14:
-            chunks.extend(clauses)
-        else:
-            chunks.append(sentence)
-    return chunks
+        for left, right in zip(hits, hits[1:], strict=False):
+            if right != left + 1:
+                return True
+            first = sentences[left]
+            second = sentences[right]
+            if first[-1:] not in {".", "!", "?"} and first not in text:
+                return True
+            marker = first[-1] if first[-1:] in {".", "!", "?"} else ""
+            if marker and marker not in text:
+                return True
+            first_tail = spoken_words(first)[-1:]
+            second_head = spoken_words(second)[:1]
+            if first_tail and second_head:
+                fused = f"{first_tail[0]} {second_head[0]}"
+                compact = " ".join(spoken_words(text))
+                if fused.lower() in compact.lower() and (not marker or marker not in text):
+                    return True
+    return False
 
 
-def _fit_units(units: list[str], count: int) -> list[str]:
-    cleaned = [item.strip() for item in units if item and item.strip()]
-    if count <= 0:
-        return []
-    if not cleaned:
-        cleaned = ["Keep watching."]
-    if len(cleaned) == count:
-        return cleaned
-    if len(cleaned) > count:
-        buckets = [[] for _ in range(count)]
-        for index, unit in enumerate(cleaned):
-            buckets[min(count - 1, int(index * count / len(cleaned)))].append(unit)
-        return [" ".join(bucket).strip() or cleaned[min(index, len(cleaned) - 1)] for index, bucket in enumerate(buckets)]
-    words = _WORD.findall(" ".join(cleaned)) or cleaned
-    if len(words) < count:
-        words = (words * ((count // max(1, len(words))) + 1))[:count]
-    size = max(1, math.ceil(len(words) / count))
-    fitted = [" ".join(words[index : index + size]).strip() for index in range(0, len(words), size)]
-    while len(fitted) < count:
-        fitted.append(fitted[-1])
-    return fitted[:count]
-
-
-def _hook_duration(total: int) -> float:
-    if total <= 15:
-        return 2.4
-    if total >= 45:
-        return 2.8
-    return HOOK_DEFAULT
-
-
-def _segment_count(remaining: float) -> int:
-    if remaining <= 0:
-        return 1
-    minimum = max(1, math.ceil(remaining / SEGMENT_MAX))
-    maximum = max(minimum, math.floor(remaining / SEGMENT_MIN) or 1)
-    ideal = max(minimum, min(maximum, round(remaining / SEGMENT_TARGET)))
-    return max(1, ideal)
-
-
-def _spread_durations(total: float, count: int) -> list[float]:
-    if count <= 0:
-        return []
-    raw = [total / count] * count
-    return _normalize_durations(raw, total)
+def _overlap_words(text: str, sentence: str) -> bool:
+    planned = {word.lower() for word in spoken_words(text)}
+    original = [word.lower() for word in spoken_words(sentence)]
+    if not original:
+        return False
+    matched = sum(1 for word in original if word in planned)
+    return matched >= max(1, min(3, len(original)))
 
 
 def _normalize_durations(values: list[float], total: float) -> list[float]:
@@ -380,13 +459,6 @@ def _normalize_durations(values: list[float], total: float) -> list[float]:
     drift = round(total - sum(scaled), 3)
     scaled[-1] = round(scaled[-1] + drift, 3)
     return scaled
-
-
-def _clamp_and_renormalize(values: list[float], total: float) -> list[float]:
-    if not values:
-        return _spread_durations(total, _segment_count(total))
-    clamped = [min(SEGMENT_MAX, max(SEGMENT_MIN, value)) for value in values]
-    return _normalize_durations(clamped, total)
 
 
 def _visual_prompt(text: str, tone: str, is_hook: bool) -> str:
