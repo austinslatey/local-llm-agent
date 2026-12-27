@@ -1,0 +1,302 @@
+"""Background reel generation pipeline and job manager."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from local_agent.config import Settings
+from local_agent.llm import probe_server
+from local_agent.reels.models import ReelCapabilities, ReelJobStatus, ReelPlan, ReelRequest
+from local_agent.reels.music import resolve_music_track
+from local_agent.reels.planner import plan_reel
+from local_agent.reels.renderer import (
+    FFMPEG_MISSING,
+    RenderError,
+    ffmpeg_available,
+    find_ffmpeg,
+    render_reel,
+)
+from local_agent.reels.tts import select_tts_engine, synthesize_plan, tts_capabilities
+from local_agent.reels.visuals import render_plan_frames, select_visual_engine, visual_capabilities
+
+SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class ReelPipeline:
+    """Run planning, TTS, visuals, music, and FFmpeg compositing for one request."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def plan(self, request: ReelRequest) -> ReelPlan:
+        current = _settings_for_request(self.settings, request)
+        return plan_reel(request, current)
+
+    def generate(
+        self,
+        request: ReelRequest,
+        job_dir: Path,
+        *,
+        on_progress: Any | None = None,
+    ) -> tuple[ReelPlan, Path, dict[str, str]]:
+        def emit(status: str, progress: int, message: str, **extra: Any) -> None:
+            if on_progress:
+                on_progress(status, progress, message, extra)
+
+        emit("planning", 15, "Structuring script and hook")
+        plan = self.plan(request)
+        _write_json(job_dir / "plan.json", plan.model_dump())
+
+        emit("voiceover", 35, "Generating voiceover")
+        engine = select_tts_engine(request.voice)
+        plan, voice_path, tts_used, tts_note = synthesize_plan(
+            plan,
+            job_dir / "audio",
+            voice=request.voice,
+            engine=engine,
+        )
+        _write_json(job_dir / "plan.json", plan.model_dump())
+
+        emit("visuals", 60, "Creating 9:16 visuals")
+        visual = select_visual_engine(request.visual_engine, comfyui_model=request.comfyui_model)
+        frames, visual_used = render_plan_frames(plan, job_dir / "frames", visual)
+
+        emit("music", 72, "Mixing background music")
+        music_path = resolve_music_track(
+            request.music_mood,
+            float(request.duration_seconds),
+            job_dir / "audio" / "music.wav",
+            workspace=self.settings.workspace,
+        )
+
+        emit("rendering", 85, "Rendering .mp4")
+        if not ffmpeg_available():
+            raise RenderError(FFMPEG_MISSING)
+        output = job_dir / "reel.mp4"
+        render_reel(
+            plan,
+            frame_paths=frames,
+            voice_path=voice_path,
+            music_path=music_path,
+            work_dir=job_dir / "render",
+            output_path=output,
+        )
+        meta = {
+            "visual_engine_used": visual_used,
+            "tts_engine_used": tts_used,
+            "note": tts_note or "",
+        }
+        emit("done", 100, "Reel ready", **meta)
+        return plan, output, meta
+
+
+class ReelJobManager:
+    """Keep reel jobs in memory and persist finished work under the workspace."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.pipeline = ReelPipeline(settings)
+        self._jobs: dict[str, ReelJobStatus] = {}
+        self._lock = threading.Lock()
+        self.root = settings.workspace / "reels"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._load_history()
+
+    def capabilities(self) -> ReelCapabilities:
+        tts_engines, voices, tts_note = tts_capabilities()
+        ffmpeg_path = find_ffmpeg()
+        llm_available = False
+        try:
+            llm_available = bool(probe_server(self.settings).get("ok"))
+        except Exception:  # noqa: BLE001 - capabilities still render if the LLM probe fails
+            llm_available = False
+        return ReelCapabilities(
+            ffmpeg_available=bool(ffmpeg_path),
+            ffmpeg_path=ffmpeg_path,
+            tts_engines=tts_engines,
+            visual_engines=visual_capabilities(),
+            llm_available=llm_available,
+            voices=voices,
+            ffmpeg_hint=None if ffmpeg_path else FFMPEG_MISSING,
+            tts_note=tts_note,
+        )
+
+    def plan(self, request: ReelRequest) -> ReelPlan:
+        return self.pipeline.plan(request)
+
+    def start(self, request: ReelRequest) -> ReelJobStatus:
+        job_id = uuid.uuid4().hex[:12]
+        status = ReelJobStatus(
+            job_id=job_id,
+            status="queued",
+            progress=0,
+            stage_message="Queued",
+            created_at=_now(),
+            duration_seconds=request.duration_seconds,
+            tone=request.tone,
+            music_mood=request.music_mood,
+        )
+        job_dir = self.job_dir(job_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._jobs[job_id] = status
+        self._persist(status)
+        thread = threading.Thread(
+            target=self._run_job,
+            args=(job_id, request),
+            name=f"reel-{job_id}",
+            daemon=True,
+        )
+        thread.start()
+        return status
+
+    def get(self, job_id: str) -> ReelJobStatus | None:
+        with self._lock:
+            current = self._jobs.get(job_id)
+        if current is not None:
+            return current
+        path = self.job_dir(job_id) / "job.json"
+        if path.is_file():
+            loaded = ReelJobStatus.model_validate_json(path.read_text(encoding="utf-8"))
+            with self._lock:
+                self._jobs[job_id] = loaded
+            return loaded
+        return None
+
+    def history(self, limit: int = 24) -> list[ReelJobStatus]:
+        self._load_history()
+        with self._lock:
+            rows = list(self._jobs.values())
+        rows.sort(key=lambda item: item.created_at, reverse=True)
+        return rows[:limit]
+
+    def delete(self, job_id: str) -> bool:
+        job_dir = self.job_dir(job_id)
+        existed = job_dir.exists()
+        if existed:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        with self._lock:
+            self._jobs.pop(job_id, None)
+        return existed
+
+    def video_path(self, job_id: str) -> Path | None:
+        path = self.job_dir(job_id) / "reel.mp4"
+        return path if path.is_file() else None
+
+    def job_dir(self, job_id: str) -> Path:
+        if not job_id or not SAFE_JOB_ID.fullmatch(job_id) or ".." in job_id:
+            raise ValueError("Invalid job id.")
+        root = self.root.resolve()
+        candidate = (root / job_id).resolve()
+        candidate.relative_to(root)
+        return candidate
+
+    def _run_job(self, job_id: str, request: ReelRequest) -> None:
+        job_dir = self.job_dir(job_id)
+
+        def on_progress(status: str, progress: int, message: str, extra: dict[str, Any]) -> None:
+            self._update(
+                job_id,
+                status=status,  # type: ignore[arg-type]
+                progress=progress,
+                stage_message=message,
+                visual_engine_used=str(extra.get("visual_engine_used") or ""),
+                tts_engine_used=str(extra.get("tts_engine_used") or ""),
+                note=str(extra.get("note") or "") or None,
+            )
+
+        try:
+            plan, output, meta = self.pipeline.generate(request, job_dir, on_progress=on_progress)
+            size = output.stat().st_size if output.is_file() else None
+            self._update(
+                job_id,
+                status="done",
+                progress=100,
+                stage_message="Reel ready",
+                plan=plan,
+                visual_engine_used=meta.get("visual_engine_used") or "",
+                tts_engine_used=meta.get("tts_engine_used") or "",
+                note=meta.get("note") or None,
+                video_url=f"/api/reels/video/{job_id}",
+                download_url=f"/api/reels/download/{job_id}",
+                file_size_bytes=size,
+                error=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - surface pipeline failures to the UI
+            self._update(
+                job_id,
+                status="error",
+                progress=100,
+                stage_message="Generation failed",
+                error=str(exc),
+            )
+
+    def _update(self, job_id: str, **changes: Any) -> None:
+        with self._lock:
+            current = self._jobs.get(job_id)
+            if current is None:
+                return
+            payload = current.model_dump()
+            for key, value in changes.items():
+                if value == "" and key in {"visual_engine_used", "tts_engine_used"}:
+                    continue
+                payload[key] = value
+            updated = ReelJobStatus.model_validate(payload)
+            self._jobs[job_id] = updated
+        self._persist(updated)
+
+    def _persist(self, status: ReelJobStatus) -> None:
+        path = self.job_dir(status.job_id) / "job.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(status.model_dump_json(indent=2), encoding="utf-8")
+
+    def _load_history(self) -> None:
+        if not self.root.is_dir():
+            return
+        for folder in self.root.iterdir():
+            meta = folder / "job.json"
+            if not folder.is_dir() or not meta.is_file():
+                continue
+            try:
+                status = ReelJobStatus.model_validate_json(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            with self._lock:
+                self._jobs.setdefault(status.job_id, status)
+
+
+def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
+    if not any([request.provider, request.model, request.base_url]):
+        return settings
+    from local_agent.config import load_settings
+
+    return load_settings(
+        provider=request.provider or settings.provider,
+        model=request.model or settings.model,
+        base_url=request.base_url or settings.base_url,
+        workspace=settings.workspace,
+        max_steps=settings.max_steps,
+        mcp_config=settings.mcp_config,
+        prompt_version=settings.prompt_version,
+        runs_dir=settings.runs_dir,
+        api_key=settings.api_key,
+        live_mailbox=settings.live_mailbox,
+        context_window=settings.context_window,
+        compact_at_tokens=settings.compact_at_tokens,
+    )
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
