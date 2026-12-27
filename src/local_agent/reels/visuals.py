@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter
 
 from local_agent.comfyui import (
     ComfyUIError,
@@ -193,7 +193,6 @@ def render_kinetic_frame(segment: ReelSegment, *, tone: str = "energetic") -> Im
     palette = PALETTES.get(tone, PALETTES["energetic"])
     bg, accent, accent2 = palette
     image = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), bg)
-    draw = ImageDraw.Draw(image, "RGBA")
     _paint_gradient(image, bg, accent)
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay, "RGBA")
@@ -215,17 +214,6 @@ def render_kinetic_frame(segment: ReelSegment, *, tone: str = "energetic") -> Im
     )
     image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
     image = image.filter(ImageFilter.SMOOTH)
-    draw = ImageDraw.Draw(image, "RGBA")
-    title_font = _font(72 if segment.is_hook else 54)
-    body_font = _font(40)
-    label = "HOOK" if segment.is_hook else f"BEAT {segment.index:02d}"
-    draw.text((80, 120), label, font=_font(28), fill=accent2)
-    wrapped = _wrap(segment.text, title_font, 900)
-    y = 760 if segment.is_hook else 820
-    for line in wrapped[:6]:
-        draw.text((80, y), line, font=title_font, fill=(248, 250, 252))
-        y += 84 if segment.is_hook else 68
-    draw.text((80, 1760), "LOCAL REEL  ·  9:16", font=body_font, fill=(*accent2, 220))
     return image
 
 
@@ -234,40 +222,6 @@ def _paint_gradient(image: Image.Image, start: tuple[int, int, int], end: tuple[
     wash = Image.new("RGB", image.size, end)
     mask = Image.linear_gradient("L").resize(image.size)
     image.paste(Image.composite(wash, base, mask))
-
-
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = [
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
-        Path("C:/Windows/Fonts/segoeuib.ttf"),
-        Path("C:/Windows/Fonts/arialbd.ttf"),
-        Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
-        Path("/Library/Fonts/Arial Bold.ttf"),
-    ]
-    for path in candidates:
-        if path.is_file():
-            return ImageFont.truetype(str(path), size=size)
-    return ImageFont.load_default()
-
-
-def _wrap(text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
-    words = (text or "").split()
-    if not words:
-        return [""]
-    lines: list[str] = []
-    current = words[0]
-    dummy = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    for word in words[1:]:
-        trial = f"{current} {word}"
-        width = dummy.textlength(trial, font=font)
-        if width <= max_width:
-            current = trial
-        else:
-            lines.append(current)
-            current = word
-    lines.append(current)
-    return lines
 
 
 def _pick_model(catalog: dict, requested: str | None) -> tuple[str, str]:
