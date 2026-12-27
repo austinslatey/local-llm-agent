@@ -17,7 +17,11 @@ from PIL import Image, ImageDraw
 from local_agent.config import load_settings
 from local_agent.reels.models import ReelPlan, ReelRequest, ReelSegment
 from local_agent.reels.music import write_procedural_track
-from local_agent.reels.pipeline import materialize_reel_references, save_reel_reference
+from local_agent.reels.pipeline import (
+    materialize_reel_references,
+    render_plan_frames,
+    save_reel_reference,
+)
 from local_agent.reels.planner import (
     build_caption_chunks,
     plan_matches_script,
@@ -857,12 +861,32 @@ def test_reels_generate_comfyui_screenshots_reports_progress(
     def fake_upload(base_url, filename, image_bytes, content_type="image/png"):
         return {"name": filename, "subfolder": "", "type": "input", "filename": filename}
 
+    progress_calls: list[tuple[int, int]] = []
+
+    def fake_render_reel(plan, *, frame_paths, voice_path, music_path, work_dir, output_path):
+        assert frame_paths
+        assert all(path.is_file() for path in frame_paths)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"fake-mp4-bytes")
+        return output_path
+
+    def wrapped_render_plan_frames(plan, output_dir, engine, on_progress=None):
+        def capture(index, total, segment):
+            progress_calls.append((index, total))
+            if on_progress:
+                on_progress(index, total, segment)
+
+        return render_plan_frames(plan, output_dir, engine, on_progress=capture)
+
     monkeypatch.setattr("local_agent.reels.visuals.probe_comfyui", fake_probe)
     monkeypatch.setattr("local_agent.reels.visuals.scan_comfy_assets", fake_probe)
     monkeypatch.setattr("local_agent.reels.visuals.run_workflow", fake_run)
     monkeypatch.setattr("local_agent.reels.visuals.upload_image", fake_upload)
     monkeypatch.setattr("local_agent.reels.visuals.resolve_comfyui_url", lambda url=None: "http://127.0.0.1:8188")
     monkeypatch.setattr("local_agent.reels.pipeline.scan_comfy_assets", fake_probe)
+    monkeypatch.setattr("local_agent.reels.pipeline.ffmpeg_available", lambda: True)
+    monkeypatch.setattr("local_agent.reels.pipeline.render_reel", fake_render_reel)
+    monkeypatch.setattr("local_agent.reels.pipeline.render_plan_frames", wrapped_render_plan_frames)
 
     response = client.post(
         "/api/reels/generate",
@@ -882,11 +906,8 @@ def test_reels_generate_comfyui_screenshots_reports_progress(
     job_id = response.json()["job_id"]
     deadline = time.time() + 180
     status = {}
-    saw_scene_progress = False
     while time.time() < deadline:
         status = client.get(f"/api/reels/jobs/{job_id}").json()
-        if "scene" in str(status.get("stage_message") or "").lower():
-            saw_scene_progress = True
         if status["status"] in {"done", "error"}:
             break
         time.sleep(0.3)
@@ -897,4 +918,9 @@ def test_reels_generate_comfyui_screenshots_reports_progress(
     assert workflows[0]["100"]["inputs"]["lora_name"] == "detail_tweaker.safetensors"
     assert "clean studio lighting" in workflows[0]["2"]["inputs"]["text"]
     assert status.get("visual_engine_used") == "comfyui"
-    assert saw_scene_progress or "scene" in str(status.get("stage_message") or "").lower() or status["status"] == "done"
+    assert progress_calls
+    assert progress_calls[0][0] == 1
+    assert progress_calls[-1][0] == progress_calls[-1][1]
+    video = client.get(f"/api/reels/video/{job_id}")
+    assert video.status_code == 200
+    assert video.content == b"fake-mp4-bytes"
