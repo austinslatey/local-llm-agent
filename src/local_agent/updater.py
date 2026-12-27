@@ -24,6 +24,17 @@ CHECK_TIMEOUT_SECONDS = 8.0
 DOWNLOAD_TIMEOUT_SECONDS = 120.0
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+_PYINSTALLER_ENV_VARS = (
+    "_MEIPASS2",
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "TCL_LIBRARY",
+    "TK_LIBRARY",
+)
 
 
 @dataclass
@@ -229,6 +240,52 @@ def download_and_stage_update(
     return staged
 
 
+def _is_pyinstaller_env_var(key: str, *, case_insensitive: bool) -> bool:
+    comparable = key.upper() if case_insensitive else key
+    blocked = {name.upper() if case_insensitive else name for name in _PYINSTALLER_ENV_VARS}
+    return comparable in blocked or comparable.startswith("_PYI_")
+
+
+def _path_entry_matches_meipass(entry: str, meipass: str) -> bool:
+    left = os.path.normcase(os.path.normpath(entry.strip().strip('"')))
+    right = os.path.normcase(os.path.normpath(meipass.strip().strip('"')))
+    return bool(left) and left == right
+
+
+def clean_relaunch_env(
+    base_env: dict[str, str] | None = None,
+    meipass: str | None = None,
+) -> dict[str, str]:
+    """Return an environment safe for relaunching a PyInstaller onefile .exe.
+
+    A frozen parent process inherits ``_MEIPASS2`` / ``_PYI_*`` and a ``PATH``
+    entry pointing at ``Temp\\_MEI...``. After that process exits, the bootloader
+    deletes the unpack folder. A child that still sees those variables tries to
+    load ``python312.dll`` from the deleted directory.
+    """
+    env = dict(base_env if base_env is not None else os.environ)
+    case_insensitive = os.name == "nt" or sys.platform == "win32"
+    for key in list(env):
+        if _is_pyinstaller_env_var(key, case_insensitive=case_insensitive):
+            env.pop(key, None)
+
+    bundle_dir = meipass if meipass is not None else getattr(sys, "_MEIPASS", None)
+    if bundle_dir:
+        bundle_text = str(bundle_dir)
+        for key in list(env):
+            if key.upper() != "PATH":
+                continue
+            kept = [
+                part
+                for part in env[key].split(os.pathsep)
+                if part and not _path_entry_matches_meipass(part, bundle_text)
+            ]
+            env[key] = os.pathsep.join(kept)
+
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def render_windows_updater_script(
     staged_exe: Path,
     current_exe: Path,
@@ -271,6 +328,14 @@ def render_windows_updater_script(
             "ping -n 2 127.0.0.1 >nul",
             "goto retry",
             ":launch",
+            'set "_MEIPASS2="',
+            'set "_PYI_APPLICATION_HOME_DIR="',
+            'set "_PYI_ARCHIVE_FILE="',
+            'set "_PYI_PARENT_PROCESS_LEVEL="',
+            'set "_PYI_SPLASH_IPC="',
+            'set "PYTHONHOME="',
+            'set "PYTHONPATH="',
+            'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
             'start "" "%CURRENT%"',
             'del "%~f0"',
             "",
@@ -305,6 +370,7 @@ def launch_windows_updater(staged_exe: Path, current_exe: Path, pid: int) -> Pat
         subprocess.Popen(  # noqa: S603 - launches our own generated updater script
             ["cmd.exe", "/c", str(script_path)],
             cwd=str(current_exe.parent),
+            env=clean_relaunch_env(),
             creationflags=creationflags,
             close_fds=True,
             stdin=subprocess.DEVNULL,
