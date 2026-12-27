@@ -1110,6 +1110,7 @@ html[data-theme="light"] .context-popover {
 @media (max-width: 980px) {
   .topbar,
   #view-studio.is-active,
+  #view-reels.is-active,
   #view-workspace.is-active,
   #view-settings.is-active,
   .imap-grid,
@@ -1603,6 +1604,156 @@ html[data-theme="light"] .context-popover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+#view-reels.is-active {
+  grid-template-columns: minmax(320px, 1.05fr) minmax(280px, 0.95fr);
+}
+
+.reels-pills,
+.reels-duration-row,
+.reels-progress-head,
+.reels-history-strip {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.reels-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+}
+
+.reels-duration-row input[type="range"] {
+  flex: 1;
+}
+
+.reels-duration-badge {
+  min-width: 7.5rem;
+  text-align: center;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-soft));
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.35rem 0.7rem;
+}
+
+.reels-generate {
+  min-width: 11rem;
+  font-size: 1.02rem;
+}
+
+.reels-error {
+  color: var(--danger);
+}
+
+.reels-note {
+  color: var(--muted);
+}
+
+.reels-progress-card {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  padding: 0.85rem;
+  margin-bottom: 0.9rem;
+}
+
+.reels-progress-bar {
+  height: 0.55rem;
+  background: var(--bg-elev);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 0.55rem 0 0.75rem;
+}
+
+.reels-progress-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.25s ease;
+}
+
+.reels-steps {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+}
+
+.reels-steps li.is-active {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.reels-steps li.is-done {
+  color: var(--ok);
+}
+
+.reels-preview-wrap {
+  display: grid;
+  place-items: center;
+  min-height: 22rem;
+}
+
+.reels-player {
+  width: min(100%, 320px);
+  aspect-ratio: 9 / 16;
+  max-height: min(68vh, 640px);
+  background: #000;
+  border-radius: 1rem;
+  border: 1px solid var(--line);
+}
+
+.reels-plan-details {
+  margin-top: 0.85rem;
+}
+
+.reels-plan-body,
+#reels-plan-body {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+}
+
+.reels-segment {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.6rem 0.7rem;
+  background: var(--bg-soft);
+}
+
+.reels-history {
+  margin-top: 1rem;
+}
+
+.reels-history-strip {
+  margin-top: 0.5rem;
+}
+
+.reels-history-card {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  border-radius: 0.8rem;
+  padding: 0.55rem 0.7rem;
+  min-width: 9rem;
+  cursor: pointer;
+  color: inherit;
+}
+
+@media (max-width: 980px) {
+  #view-reels.is-active {
+    grid-template-columns: 1fr;
+  }
+
+  .reels-options {
+    grid-template-columns: 1fr;
+  }
+
+  .tabs {
+    overflow-x: auto;
+  }
 }
 
 @media (max-width: 980px) {

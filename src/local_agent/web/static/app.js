@@ -1146,6 +1146,7 @@ function switchTab(name) {
   if (name === "workspace") refreshWorkspace();
   if (name === "settings") showSettingsPane(state.settingsPane || "email");
   if (name === "images") document.dispatchEvent(new Event("studio:images"));
+  if (name === "reels") document.dispatchEvent(new Event("studio:reels"));
 }
 
 function showSettingsPane(name) {
