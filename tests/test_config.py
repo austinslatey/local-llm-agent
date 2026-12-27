@@ -1,6 +1,8 @@
 """Provider presets and settings resolution."""
 
-from local_agent.config import load_settings, resolve_base_url
+from pathlib import Path
+
+from local_agent.config import ensure_writable_workspace, load_settings, resolve_base_url
 
 
 def test_provider_presets() -> None:
@@ -15,3 +17,12 @@ def test_load_settings_overrides() -> None:
     assert settings.model == "qwen"
     assert settings.base_url.endswith("/v1")
     assert settings.workspace.name == "sample_workspace"
+
+
+def test_live_workspace_is_empty(tmp_path: Path) -> None:
+    workspace = ensure_writable_workspace(tmp_path / "desktop-workspace")
+    assert (workspace / "inbox").is_dir()
+    assert (workspace / "notes").is_dir()
+    assert (workspace / "tasks.json").is_file()
+    assert list((workspace / "inbox").iterdir()) == []
+    assert "project-atlas" not in (workspace / "tasks.json").read_text(encoding="utf-8")
