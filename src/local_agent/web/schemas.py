@@ -110,3 +110,17 @@ class ComfyEnhanceRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
+
+
+class ComfyConfigRequest(BaseModel):
+    comfyui_dir: str | None = None
+    comfyui_models_dir: str | None = None
+    comfyui_url: str | None = None
+    comfyui_extra_args: str | list[str] | None = None
+
+
+class ComfyLaunchRequest(BaseModel):
+    comfyui_dir: str | None = None
+    comfyui_models_dir: str | None = None
+    extra_args: str | list[str] | None = None
+    wait_seconds: float | None = None

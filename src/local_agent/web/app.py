@@ -25,6 +25,7 @@ from local_agent.comfyui import (
     DEFAULT_COMFYUI_URL,
     ComfyUIError,
     build_workflow,
+    get_comfyui_manager,
     infer_family,
     list_saved_images,
     pick_unet_assets,
@@ -32,7 +33,9 @@ from local_agent.comfyui import (
     public_workflow,
     resolve_comfyui_url,
     run_workflow,
+    save_comfyui_config,
     save_local_image,
+    scan_comfy_assets,
     upload_image,
 )
 from local_agent.compaction import (
@@ -90,8 +93,10 @@ from local_agent.updater import (
     schedule_process_exit,
 )
 from local_agent.web.schemas import (
+    ComfyConfigRequest,
     ComfyEnhanceRequest,
     ComfyGenerateRequest,
+    ComfyLaunchRequest,
     ComfyUploadRequest,
     ContextUsageRequest,
     EvalRunRequest,
@@ -122,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Local LLM Agent", version=__version__)
     app.state.settings = base_settings
     app.state.reels = ReelJobManager(base_settings)
+    app.state.comfyui = get_comfyui_manager()
 
     @app.get("/")
     def index() -> FileResponse:
@@ -567,8 +573,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         payload = await asyncio.to_thread(probe_comfyui, resolved)
+        assets = await asyncio.to_thread(scan_comfy_assets, resolved)
         payload["default_url"] = DEFAULT_COMFYUI_URL
+        payload["controlnets"] = payload.get("controlnets") or assets.get("controlnets") or []
+        payload["upscalers"] = payload.get("upscalers") or assets.get("upscalers") or []
+        payload["text_encoders"] = payload.get("text_encoders") or payload.get("clips") or []
+        if not payload.get("connected"):
+            payload["checkpoints"] = assets.get("checkpoints") or []
+            payload["diffusion_models"] = assets.get("diffusion_models") or []
+            payload["loras"] = assets.get("loras") or []
+            payload["vaes"] = assets.get("vaes") or []
+            payload["clips"] = assets.get("clips") or []
+            payload["text_encoders"] = assets.get("text_encoders") or []
+        payload["folders"] = assets.get("folders") or {}
+        payload["missing_hints"] = assets.get("missing_hints") or []
+        manager = app.state.comfyui.config_payload()
+        payload["managed_running"] = manager.get("managed_running")
+        payload["launcher_status"] = manager.get("status")
         return payload
+
+    @app.get("/api/comfyui/config")
+    async def comfyui_config() -> dict[str, Any]:
+        return await asyncio.to_thread(app.state.comfyui.config_payload)
+
+    @app.post("/api/comfyui/config")
+    async def comfyui_save_config(payload: ComfyConfigRequest) -> dict[str, Any]:
+        if payload.comfyui_url:
+            try:
+                resolve_comfyui_url(payload.comfyui_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await asyncio.to_thread(
+            save_comfyui_config,
+            comfyui_dir=payload.comfyui_dir,
+            comfyui_models_dir=payload.comfyui_models_dir,
+            comfyui_url=payload.comfyui_url,
+            comfyui_extra_args=payload.comfyui_extra_args,
+        )
+        return await asyncio.to_thread(app.state.comfyui.config_payload)
+
+    @app.post("/api/comfyui/launch")
+    async def comfyui_launch(payload: ComfyLaunchRequest | None = None) -> dict[str, Any]:
+        body = payload or ComfyLaunchRequest()
+        wait_seconds = 25.0 if body.wait_seconds is None else float(body.wait_seconds)
+        try:
+            return await asyncio.to_thread(
+                app.state.comfyui.launch,
+                body.comfyui_dir,
+                body.comfyui_models_dir,
+                body.extra_args,
+                wait_seconds=wait_seconds,
+            )
+        except ComfyUIError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/comfyui/stop")
+    async def comfyui_stop() -> dict[str, Any]:
+        return await asyncio.to_thread(app.state.comfyui.stop)
+
+    @app.get("/api/comfyui/assets")
+    async def comfyui_assets(url: str | None = None) -> dict[str, Any]:
+        try:
+            resolved = resolve_comfyui_url(url) if url else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await asyncio.to_thread(scan_comfy_assets, resolved)
 
     @app.post("/api/comfyui/upload")
     async def comfyui_upload(payload: ComfyUploadRequest) -> dict[str, Any]:
@@ -745,9 +814,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/reels/capabilities")
     async def reels_capabilities() -> dict[str, Any]:
         payload = await asyncio.to_thread(app.state.reels.capabilities)
-        catalog = await asyncio.to_thread(probe_comfyui)
+        catalog = await asyncio.to_thread(scan_comfy_assets)
         recommendations = await asyncio.to_thread(recommend_reels_setup, comfy_catalog=catalog)
-        return {"ok": True, **payload.model_dump(), "recommendations": recommendations}
+        dumped = payload.model_dump()
+        dumped["comfyui"] = {
+            "connected": bool(catalog.get("connected")),
+            "checkpoints": catalog.get("checkpoints") or [],
+            "diffusion_models": catalog.get("diffusion_models") or [],
+            "loras": catalog.get("loras") or [],
+            "vaes": catalog.get("vaes") or [],
+            "controlnets": catalog.get("controlnets") or [],
+            "upscalers": catalog.get("upscalers") or [],
+            "text_encoders": catalog.get("text_encoders") or catalog.get("clips") or [],
+        }
+        return {"ok": True, **dumped, "recommendations": recommendations}
 
     @app.get("/api/reels/recommendations")
     async def reels_recommendations() -> dict[str, Any]:
