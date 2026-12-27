@@ -116,15 +116,15 @@ def infer_family(filename: str) -> str:
     """Guess a model family badge from a checkpoint or UNET filename."""
     name = filename.lower().replace("\\", "/")
     stem = Path(name).name
-    if "qwen" in stem:
-        return "Qwen Image"
     if "z-image" in stem or "zimage" in stem or "z_image" in stem:
         return "Z-Image"
+    if "qwen" in stem and "qwen_3_4b" not in stem and "qwen3_4b" not in stem and "qwen-3-4b" not in stem:
+        return "Qwen Image"
     if "flux" in stem:
         return "Flux"
     if "pony" in stem:
         return "Pony"
-    if any(token in stem for token in ("sdxl", "sd_xl", "sd-xl", ".xl.", "_xl_", "-xl-")):
+    if any(token in stem for token in ("sdxl", "sd_xl", "sd-xl", ".xl.", "_xl_", "-xl-", "-xl.", "juggernaut")):
         return "SDXL"
     if any(token in stem for token in ("sd15", "sd1.5", "sd_1.5", "v1-5", "v1.5", "sd-1.5")):
         return "SD 1.5"
@@ -281,12 +281,12 @@ def build_workflow(
 
     family = infer_family(model)
     width, height = resolve_size(aspect, family=family, quality=quality)
-    resolved_steps = int(steps) if steps is not None else QUALITY_STEPS.get(quality, 24)
+    resolved_steps = int(steps) if steps is not None else _default_steps(model, family, quality)
     resolved_cfg = float(cfg) if cfg is not None else _default_cfg(family)
     editing = bool(source_image)
     resolved_denoise = _resolve_denoise(denoise, editing=editing)
     resolved_sampler = sampler_name or "euler"
-    resolved_scheduler = scheduler or "normal"
+    resolved_scheduler = scheduler or _default_scheduler(family)
     resolved_batch = max(1, min(4, int(batch_size or 1)))
     lora_list = [_normalize_lora(item) for item in (loras or []) if item and item.get("name")]
 
@@ -308,6 +308,7 @@ def build_workflow(
         model_ref, clip_ref, vae_ref = ["1", 0], ["1", 1], ["1", 2]
 
     model_ref, clip_ref = _chain_loras(workflow, lora_list, model_ref, clip_ref)
+    model_ref = _maybe_apply_model_sampling(workflow, model_ref, family)
 
     workflow["2"] = {
         "class_type": "CLIPTextEncode",
@@ -323,9 +324,19 @@ def build_workflow(
             "class_type": "LoadImage",
             "inputs": {"image": source_image},
         }
+        workflow["12"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["4", 0],
+                "upscale_method": "lanczos",
+                "width": width,
+                "height": height,
+                "crop": "center",
+            },
+        }
         workflow["5"] = {
             "class_type": "VAEEncode",
-            "inputs": {"pixels": ["4", 0], "vae": vae_ref},
+            "inputs": {"pixels": ["12", 0], "vae": vae_ref},
         }
         latent_ref: list[Any] = ["5", 0]
         if resolved_batch > 1:
@@ -336,7 +347,7 @@ def build_workflow(
             latent_ref = ["9", 0]
     else:
         workflow["5"] = {
-            "class_type": "EmptyLatentImage",
+            "class_type": _empty_latent_node(family),
             "inputs": {"width": width, "height": height, "batch_size": resolved_batch},
         }
         latent_ref = ["5", 0]
@@ -375,6 +386,10 @@ def build_workflow(
         "aspect": aspect,
         "family": family,
         "editing": editing,
+        "vae": vae,
+        "clip": clip,
+        "clips": list(clips or []),
+        "clip_type": _clip_type(family) if model_type == "unet" else None,
     }
     return workflow
 
@@ -629,9 +644,39 @@ def _resolve_denoise(denoise: float | None, *, editing: bool) -> float:
 
 
 def _default_cfg(family: str) -> float:
-    if family in {"Flux", "Z-Image"}:
+    if family in {"Flux", "Z-Image", "Qwen Image"}:
         return 1.0
     return 7.0
+
+
+def _default_steps(model: str, family: str, quality: str) -> int:
+    if family == "Z-Image" and "turbo" in model.lower():
+        return {"draft": 8, "standard": 9, "high": 12}.get(quality, 9)
+    return QUALITY_STEPS.get(quality, 24)
+
+
+def _default_scheduler(family: str) -> str:
+    return "normal"
+
+
+def _empty_latent_node(family: str) -> str:
+    if family in {"Flux", "Z-Image", "Qwen Image"}:
+        return "EmptySD3LatentImage"
+    return "EmptyLatentImage"
+
+
+def _maybe_apply_model_sampling(
+    workflow: dict[str, Any],
+    model_ref: list[Any],
+    family: str,
+) -> list[Any]:
+    if family != "Z-Image":
+        return model_ref
+    workflow["13"] = {
+        "class_type": "ModelSamplingAuraFlow",
+        "inputs": {"model": model_ref, "shift": 3.0},
+    }
+    return ["13", 0]
 
 
 def _normalize_lora(item: dict[str, Any]) -> dict[str, Any]:
@@ -680,8 +725,10 @@ def _add_unet_loaders(
         "class_type": "UNETLoader",
         "inputs": {"unet_name": model, "weight_dtype": "default"},
     }
-    clip_names = [name for name in ([clip] if clip else []) + list(clips) if name]
-    if family == "Flux" and len(clip_names) >= 2:
+    clip_names = _unique_names(([clip] if clip else []) + list(clips))
+    if family == "Flux":
+        if len(clip_names) < 2:
+            raise ValueError(_missing_clip_message(family))
         workflow["10"] = {
             "class_type": "DualCLIPLoader",
             "inputs": {
@@ -696,10 +743,10 @@ def _add_unet_loaders(
             "inputs": {"clip_name": clip_names[0], "type": _clip_type(family)},
         }
     else:
-        raise ValueError("UNET workflows need a CLIP model. Refresh ComfyUI models or use a checkpoint.")
-    vae_name = vae or _pick_vae_name([])
+        raise ValueError(_missing_clip_message(family))
+    vae_name = vae or _pick_vae_name([], family=family)
     if not vae_name:
-        raise ValueError("UNET workflows need a VAE. Refresh ComfyUI models or use a checkpoint.")
+        raise ValueError(_missing_vae_message(family))
     workflow["11"] = {
         "class_type": "VAELoader",
         "inputs": {"vae_name": vae_name},
@@ -716,35 +763,149 @@ def pick_unet_assets(
     clip: str | None = None,
 ) -> tuple[str | None, str | None, list[str]]:
     """Choose CLIP/VAE filenames for a UNET workflow from the live catalog."""
-    chosen_vae = vae or _pick_vae_name(vaes)
+    chosen_vae = vae or _pick_vae_name(vaes, family=family)
     chosen_clips = _pick_clip_names(family, clips, clip)
     chosen_clip = chosen_clips[0] if chosen_clips else None
+    if not chosen_vae:
+        raise ValueError(_missing_vae_message(family))
+    if family == "Flux" and len(chosen_clips) < 2:
+        raise ValueError(_missing_clip_message(family))
+    if not chosen_clip:
+        raise ValueError(_missing_clip_message(family))
     return chosen_vae, chosen_clip, chosen_clips
 
 
-def _pick_vae_name(vaes: list[str]) -> str | None:
+def describe_unet_pairing(
+    *,
+    family: str,
+    vaes: list[str],
+    clips: list[str],
+    vae: str | None = None,
+    clip: str | None = None,
+) -> dict[str, Any]:
+    """Return the auto-picked companions plus any pairing error for the UI."""
+    try:
+        chosen_vae, chosen_clip, chosen_clips = pick_unet_assets(
+            family=family,
+            vaes=vaes,
+            clips=clips,
+            vae=vae,
+            clip=clip,
+        )
+        error = None
+    except ValueError as exc:
+        chosen_vae = vae or _pick_vae_name(vaes, family=family)
+        chosen_clips = _pick_clip_names(family, clips, clip)
+        chosen_clip = chosen_clips[0] if chosen_clips else clip
+        error = str(exc)
+    return {
+        "family": family,
+        "vae": chosen_vae,
+        "clip": chosen_clip,
+        "clips": chosen_clips,
+        "clip_type": _clip_type(family),
+        "vaes": vaes,
+        "available_clips": clips,
+        "error": error,
+    }
+
+
+def _asset_stem(name: str) -> str:
+    return Path(str(name).replace("\\", "/")).name.lower()
+
+
+def _unique_names(names: list[str]) -> list[str]:
+    seen: list[str] = []
+    for name in names:
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def _find_named(names: list[str], *needles: str) -> str | None:
+    lowered = [(name, _asset_stem(name)) for name in names]
+    for needle in needles:
+        token = needle.lower()
+        for name, low in lowered:
+            if token in low:
+                return name
+    return None
+
+
+def _pick_vae_name(vaes: list[str], family: str = "Model") -> str | None:
     if not vaes:
         return None
-    lowered = [(name, name.lower()) for name in vaes]
-    for needle in ("ae.safetensors", "ae.sft", "flux", "sdxl", "vae"):
-        for name, low in lowered:
-            if needle in low:
-                return name
-    return vaes[0]
+    if family in {"Flux", "Z-Image", "Qwen Image"}:
+        exact = next((name for name in vaes if _asset_stem(name) in {"ae.safetensors", "ae.sft", "ae.pt"}), None)
+        if exact:
+            return exact
+        needles = ("flux_vae", "flux-vae")
+    elif family in {"SDXL", "Pony"}:
+        needles = ("sdxl_vae", "sdxl-vae", "sdxl.vae", "sdxl")
+    elif family == "SD 1.5":
+        needles = ("vae-ft-mse", "vae_ft_mse", "sd15", "sd-vae")
+    else:
+        needles = ("ae.safetensors", "ae.sft", "sdxl", "vae")
+    chosen = _find_named(vaes, *needles)
+    return chosen or vaes[0]
 
 
 def _pick_clip_names(family: str, clips: list[str], clip: str | None) -> list[str]:
     if clip:
-        extras = [name for name in clips if name != clip]
-        return [clip, *extras]
+        if family == "Flux":
+            pool = _unique_names([clip, *clips])
+            clip_l = clip if _is_clip_l(clip) else _find_named(pool, "clip_l", "clip-l")
+            t5 = clip if _is_t5(clip) else _find_named(pool, "t5xxl", "t5_xxl", "t5-xxl", "t5")
+            if clip_l and t5 and clip_l != t5:
+                return [clip_l, t5]
+        return [clip]
     if not clips:
         return []
     if family == "Flux":
-        clip_l = next((name for name in clips if "clip_l" in name.lower() or "clip-l" in name.lower()), None)
-        t5 = next((name for name in clips if "t5" in name.lower()), None)
-        if clip_l and t5:
+        clip_l = _find_named(clips, "clip_l", "clip-l")
+        t5 = _find_named(clips, "t5xxl", "t5_xxl", "t5-xxl", "t5")
+        if clip_l and t5 and clip_l != t5:
             return [clip_l, t5]
-    return [clips[0]]
+        return []
+    if family == "Z-Image":
+        chosen = _find_named(
+            clips,
+            "qwen_3_4b",
+            "qwen3_4b",
+            "qwen-3-4b",
+            "qwen3-4b",
+            "qwen_3-4b",
+        )
+        return [chosen] if chosen else []
+    if family == "Qwen Image":
+        chosen = _find_named(
+            clips,
+            "qwen_2.5_vl",
+            "qwen2.5_vl",
+            "qwen_2.5-vl",
+            "qwen2.5-vl",
+            "qwen2_5_vl",
+            "qwen_2_5_vl",
+        )
+        if chosen:
+            return [chosen]
+        vl = next((name for name in clips if "qwen" in _asset_stem(name) and "vl" in _asset_stem(name)), None)
+        return [vl] if vl else []
+    if family in {"SDXL", "Pony", "SD 1.5"}:
+        clip_l = _find_named(clips, "clip_l", "clip-l")
+        if clip_l:
+            return [clip_l]
+    non_t5 = [name for name in clips if "t5" not in _asset_stem(name)]
+    return [non_t5[0] if non_t5 else clips[0]]
+
+
+def _is_clip_l(name: str) -> bool:
+    stem = _asset_stem(name)
+    return "clip_l" in stem or "clip-l" in stem
+
+
+def _is_t5(name: str) -> bool:
+    return "t5" in _asset_stem(name)
 
 
 def _clip_type(family: str) -> str:
@@ -756,6 +917,34 @@ def _clip_type(family: str) -> str:
         "SD 1.5": "stable_diffusion",
         "Pony": "stable_diffusion",
     }.get(family, "stable_diffusion")
+
+
+def _missing_clip_message(family: str) -> str:
+    if family == "Z-Image":
+        return (
+            "Z-Image needs the Qwen3-4B text encoder (qwen_3_4b.safetensors) with CLIP type lumina2. "
+            "Install it in ComfyUI models/text_encoders or models/clip, then refresh models."
+        )
+    if family == "Flux":
+        return (
+            "Flux needs both clip_l and t5xxl text encoders. "
+            "Install clip_l.safetensors and t5xxl in ComfyUI models/clip or models/text_encoders, then refresh models."
+        )
+    if family == "Qwen Image":
+        return (
+            "Qwen Image needs a Qwen2.5-VL text encoder (for example qwen_2.5_vl_7b.safetensors) "
+            "with CLIP type qwen_image. Install it in ComfyUI models/text_encoders or models/clip, then refresh models."
+        )
+    return "This diffusion model needs a matching CLIP / text encoder. Refresh ComfyUI models or use a checkpoint."
+
+
+def _missing_vae_message(family: str) -> str:
+    if family in {"Flux", "Z-Image", "Qwen Image"}:
+        return (
+            f"{family} needs a VAE such as ae.safetensors. "
+            "Install it in ComfyUI models/vae, then refresh models."
+        )
+    return "This diffusion model needs a VAE. Refresh ComfyUI models or use a checkpoint."
 
 
 def _replace_placeholders(value: Any, replacements: dict[str, str]) -> Any:
