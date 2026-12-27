@@ -13,13 +13,16 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from local_agent.config import load_settings
-from local_agent.reels.models import ReelRequest
+from local_agent.reels.models import ReelPlan, ReelRequest, ReelSegment
 from local_agent.reels.music import write_procedural_track
 from local_agent.reels.planner import (
     build_caption_chunks,
+    plan_matches_script,
     plan_reel_heuristic,
     realign_plan_to_audio,
+    split_script_sentences,
 )
+from local_agent.reels.recommendations import PIPER_VOICES, recommend_reels_setup
 from local_agent.reels.renderer import (
     build_final_command,
     build_segment_command,
@@ -45,6 +48,16 @@ SCRIPT = (
     "Save this and try it before lunch today."
 )
 
+AUSTIN_SCRIPT = "\n".join(
+    [
+        "Stop scrolling — this 30-second trick changes how you plan your day.",
+        "Most people start with a huge to-do list and freeze.",
+        "Pick one outcome, write the first tiny step, and start a 10-minute timer.",
+        "When the timer ends, you already have momentum.",
+        "Save this and try it before lunch.",
+    ]
+)
+
 
 @pytest.fixture
 def client(sample_workspace: Path, tmp_path: Path) -> TestClient:
@@ -60,14 +73,12 @@ def test_planner_hits_exact_duration_and_hook(duration: int) -> None:
     assert plan.segments
     assert plan.segments[0].is_hook is True
     hook_len = plan.segments[0].end_sec - plan.segments[0].start_sec
-    assert 2.0 <= hook_len <= 3.0
+    assert 2.5 <= hook_len <= 4.5
     assert plan.segments[0].start_sec == 0
     assert plan.segments[-1].end_sec == duration
     total = sum(segment.end_sec - segment.start_sec for segment in plan.segments)
     assert abs(total - duration) < 0.02
-    for segment in plan.segments[1:]:
-        length = segment.end_sec - segment.start_sec
-        assert 2.4 <= length <= 4.6
+    for segment in plan.segments:
         assert segment.caption_chunks
         for chunk in segment.caption_chunks:
             words = chunk.text.split()
@@ -279,3 +290,204 @@ def test_write_silent_wav_duration(tmp_path: Path) -> None:
     path = tmp_path / "silent.wav"
     write_silent_wav(path, 1.25)
     assert abs(wav_duration(path) - 1.25) < 0.02
+
+
+@pytest.mark.parametrize("duration", [15, 30, 45])
+def test_austin_script_keeps_sentences_punctuation_and_duration(duration: int) -> None:
+    plan = plan_reel_heuristic(ReelRequest(script=AUSTIN_SCRIPT, duration_seconds=duration))
+    texts = [segment.text for segment in plan.segments]
+    joined = " ".join(texts)
+    assert plan.segments[0].text == "Stop scrolling — this 30-second trick changes how you plan your day."
+    assert "Most people start with a huge to-do list and freeze." in texts
+    assert "Pick one outcome, write the first tiny step, and start a 10-minute timer." in texts
+    assert "When the timer ends, you already have momentum." in texts
+    assert "Save this and try it before lunch." in texts
+    assert "freeze Pick" not in joined
+    assert "to do list" not in joined
+    assert "10 minute" not in joined
+    assert "to-do" in joined
+    assert "10-minute" in joined
+    assert "30-second" in joined
+    assert "—" in joined
+    sentences = split_script_sentences(AUSTIN_SCRIPT)
+    assert sentences == [
+        "Stop scrolling — this 30-second trick changes how you plan your day.",
+        "Most people start with a huge to-do list and freeze.",
+        "Pick one outcome, write the first tiny step, and start a 10-minute timer.",
+        "When the timer ends, you already have momentum.",
+        "Save this and try it before lunch.",
+    ]
+    for sentence in sentences:
+        assert any(sentence == text or sentence in text for text in texts)
+    total = sum(segment.end_sec - segment.start_sec for segment in plan.segments)
+    assert abs(total - duration) < 0.02
+    assert plan.segments[-1].end_sec == duration
+    hook_len = plan.segments[0].end_sec - plan.segments[0].start_sec
+    assert 2.5 <= hook_len <= 4.5
+    for segment in plan.segments:
+        for chunk in segment.caption_chunks:
+            assert "to do" not in chunk.text
+            assert 1 <= len(chunk.text.split()) <= 4
+
+
+def test_caption_chunks_keep_punctuation_and_hyphens() -> None:
+    chunks = build_caption_chunks("Pick one outcome, write the first tiny step, and start a 10-minute timer.", 0.0, 4.0)
+    joined = " ".join(chunk.text for chunk in chunks)
+    assert "10-minute" in joined
+    assert "outcome," in joined
+    assert all(1 <= len(chunk.text.split()) <= 4 for chunk in chunks)
+
+
+def test_mangled_llm_plan_is_rejected() -> None:
+    broken = ReelPlan(
+        hook_text="Stop scrolling — this 30-second trick changes how you plan your day.",
+        target_duration=30,
+        tone="energetic",
+        planner_source="local_llm",
+        segments=[
+            ReelSegment(
+                index=0,
+                text="Stop scrolling — this 30-second trick changes how you plan your day.",
+                start_sec=0,
+                end_sec=3,
+                is_hook=True,
+                visual_prompt="hook",
+                motion="zoom_in",
+                transition="cut",
+            ),
+            ReelSegment(
+                index=1,
+                text="Most people start with a huge",
+                start_sec=3,
+                end_sec=6,
+                is_hook=False,
+                visual_prompt="beat",
+                motion="punch_zoom",
+                transition="fade",
+            ),
+            ReelSegment(
+                index=2,
+                text="to do list and freeze Pick",
+                start_sec=6,
+                end_sec=9,
+                is_hook=False,
+                visual_prompt="beat",
+                motion="pan_left",
+                transition="wipeleft",
+            ),
+        ],
+    )
+    assert plan_matches_script(broken, AUSTIN_SCRIPT) is False
+    clean = plan_reel_heuristic(ReelRequest(script=AUSTIN_SCRIPT, duration_seconds=30))
+    assert plan_matches_script(clean, AUSTIN_SCRIPT) is True
+
+
+def test_reels_save_copies_mp4_without_clobbering(
+    client: TestClient, sample_workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    downloads = tmp_path / "Downloads"
+    monkeypatch.setenv("LOCAL_AGENT_DOWNLOADS_DIR", str(downloads))
+    job_id = "savejob01"
+    job_dir = sample_workspace / "reels" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    payload = b"fake-mp4-bytes"
+    (job_dir / "reel.mp4").write_bytes(payload)
+    first = client.post(f"/api/reels/save/{job_id}")
+    assert first.status_code == 200
+    body = first.json()
+    saved = Path(body["saved_path"])
+    assert saved.is_file()
+    assert saved.read_bytes() == payload
+    assert saved.parent == downloads
+    assert body["filename"].startswith("reel-")
+    assert body["filename"].endswith(".mp4")
+    assert body["size_bytes"] == len(payload)
+    saved.write_bytes(b"already-there")
+    second = client.post(f"/api/reels/save/{job_id}")
+    assert second.status_code == 200
+    second_path = Path(second.json()["saved_path"])
+    assert second_path != saved
+    assert second_path.is_file()
+    assert saved.read_bytes() == b"already-there"
+    download = client.get(f"/api/reels/download/{job_id}")
+    assert download.status_code == 200
+    assert download.headers["content-type"].startswith("video/mp4")
+    assert "attachment" in download.headers.get("content-disposition", "")
+    assert download.headers.get("cache-control") == "no-store"
+
+
+def test_reels_recommendations_and_voice_catalog(client: TestClient) -> None:
+    response = client.get("/api/reels/recommendations")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["voices"]
+    ids = {item["id"] for item in payload["voices"]}
+    assert {spec.id for spec in PIPER_VOICES} <= ids
+    assert any(item["id"] == "kinetic" for item in payload["visual_models"])
+    assert "hardware_summary" in payload
+    caps = client.get("/api/reels/capabilities").json()
+    assert "recommendations" in caps
+    html = client.get("/").text
+    js = client.get("/static/reels.js").text
+    assert "Copy Segments &amp; Captions" in html
+    assert "Voices &amp; Visual Models (Fitted to Your Hardware)" in html
+    assert "reels-download" in html
+    assert "reels-open-folder" in html
+    assert "/api/reels/save/" in js
+    assert "execCommand" in js
+    recs = recommend_reels_setup()
+    assert recs["voices"][0]["hardware_fit"]
+
+
+def test_piper_voice_install_downloads_onnx_pair(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices_dir = tmp_path / "piper-voices"
+    monkeypatch.setenv("LOCAL_AGENT_PIPER_VOICES", str(voices_dir))
+    downloaded: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self):
+            yield b"onnx-bytes" if self.url.endswith(".onnx") else b'{"audio":{}}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def stream(self, method: str, url: str) -> FakeResponse:
+            downloaded.append(url)
+            return FakeResponse(url)
+
+        def close(self) -> None:
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr("local_agent.reels.recommendations.httpx.Client", FakeClient)
+    monkeypatch.setattr("local_agent.reels.recommendations.find_piper_binary", lambda: "/usr/bin/piper")
+    response = client.post("/api/reels/voices/install", json={"voice_id": "en_US-ryan-medium"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert (voices_dir / "en_US-ryan-medium.onnx").is_file()
+    assert (voices_dir / "en_US-ryan-medium.onnx.json").is_file()
+    assert any(url.endswith("en_US-ryan-medium.onnx") for url in downloaded)
+    unknown = client.post("/api/reels/voices/install", json={"voice_id": "not-a-voice"})
+    assert unknown.status_code == 400

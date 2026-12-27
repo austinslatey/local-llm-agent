@@ -75,6 +75,7 @@ from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
 from local_agent.reels.models import ReelRequest
 from local_agent.reels.pipeline import ReelJobManager
+from local_agent.reels.recommendations import install_piper_voice, recommend_reels_setup
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -96,6 +97,7 @@ from local_agent.web.schemas import (
     EvalRunRequest,
     GoogleClientRequest,
     ImapAccountRequest,
+    PiperVoiceInstallRequest,
     PullModelRequest,
     RunRequest,
     TaskCreateRequest,
@@ -743,7 +745,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/reels/capabilities")
     async def reels_capabilities() -> dict[str, Any]:
         payload = await asyncio.to_thread(app.state.reels.capabilities)
-        return {"ok": True, **payload.model_dump()}
+        catalog = await asyncio.to_thread(probe_comfyui)
+        recommendations = await asyncio.to_thread(recommend_reels_setup, comfy_catalog=catalog)
+        return {"ok": True, **payload.model_dump(), "recommendations": recommendations}
+
+    @app.get("/api/reels/recommendations")
+    async def reels_recommendations() -> dict[str, Any]:
+        catalog = await asyncio.to_thread(probe_comfyui)
+        payload = await asyncio.to_thread(recommend_reels_setup, comfy_catalog=catalog)
+        return {"ok": True, **payload}
+
+    @app.post("/api/reels/voices/install")
+    async def reels_install_voice(payload: PiperVoiceInstallRequest) -> dict[str, Any]:
+        try:
+            result = await asyncio.to_thread(install_piper_voice, payload.voice_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - surface download failures to the UI
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return result
 
     @app.post("/api/reels/plan")
     async def reels_plan(payload: ReelRequest) -> dict[str, Any]:
@@ -776,17 +796,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/reels/video/{job_id}")
     def reels_video(job_id: str) -> FileResponse:
         path = _reel_video_file(app.state.reels, job_id)
-        return FileResponse(path, media_type="video/mp4", filename=f"reel-{job_id}.mp4")
-
-    @app.get("/api/reels/download/{job_id}")
-    def reels_download(job_id: str) -> FileResponse:
-        path = _reel_video_file(app.state.reels, job_id)
         return FileResponse(
             path,
             media_type="video/mp4",
             filename=f"reel-{job_id}.mp4",
-            content_disposition_type="attachment",
+            headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/reels/download/{job_id}")
+    def reels_download(job_id: str) -> FileResponse:
+        path = _reel_video_file(app.state.reels, job_id)
+        filename = f"reel-{job_id}.mp4"
+        return FileResponse(
+            path,
+            media_type="video/mp4",
+            filename=filename,
+            content_disposition_type="attachment",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Type": "video/mp4",
+            },
+        )
+
+    @app.post("/api/reels/save/{job_id}")
+    def reels_save(job_id: str) -> dict[str, Any]:
+        try:
+            saved = app.state.reels.save_to_downloads(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Reel video not found.") from exc
+        return {"ok": True, **saved}
+
+    @app.post("/api/reels/open-folder/{job_id}")
+    async def reels_open_folder(
+        job_id: str,
+        request: Request,
+        path: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        requested = path
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - empty body opens the job video
+            body = {}
+        if isinstance(body, dict) and body.get("path"):
+            requested = requested or str(body.get("path"))
+        try:
+            result = app.state.reels.open_saved_folder(job_id, requested)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return result
 
     @app.delete("/api/reels/jobs/{job_id}")
     def reels_delete(job_id: str) -> dict[str, Any]:

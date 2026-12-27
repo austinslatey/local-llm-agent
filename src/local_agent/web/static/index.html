@@ -40,7 +40,7 @@
         <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
         <button id="update-button" class="btn btn-ghost update-button" type="button">
           Update
-          <span id="app-version" class="version-label">v0.1.7</span>
+          <span id="app-version" class="version-label">v0.1.8</span>
           <span id="update-badge" class="update-dot" hidden></span>
         </button>
         <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
@@ -57,7 +57,7 @@
         </div>
         <p id="update-status" class="lede">Checking GitHub Releases…</p>
         <dl class="meta-list">
-          <div><dt>Current</dt><dd id="update-current">v0.1.7</dd></div>
+          <div><dt>Current</dt><dd id="update-current">v0.1.8</dd></div>
           <div><dt>Latest</dt><dd id="update-latest">—</dd></div>
         </dl>
         <pre id="update-notes" class="report update-notes">Release notes appear here.</pre>
@@ -680,7 +680,21 @@
                 <option value="kinetic">Kinetic Motion (Offline)</option>
               </select>
             </label>
+            <label class="stack">
+              <span>ComfyUI Model</span>
+              <select id="reels-comfy-model">
+                <option value="">Auto checkpoint</option>
+              </select>
+            </label>
           </div>
+          <details id="reels-models-drawer" class="reels-models-drawer">
+            <summary>Voices &amp; Visual Models (Fitted to Your Hardware)</summary>
+            <p id="reels-hardware-summary" class="lede">Detecting GPU, VRAM, and RAM…</p>
+            <h3>Piper neural voices</h3>
+            <div id="reels-voice-recs" class="reels-recs"></div>
+            <h3>Visual models</h3>
+            <div id="reels-visual-recs" class="reels-recs"></div>
+          </details>
           <div class="action-row">
             <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
             <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
@@ -712,13 +726,18 @@
             <video id="reels-player" class="reels-player" controls playsinline hidden></video>
           </div>
           <div id="reels-result-actions" class="action-row" hidden>
-            <a id="reels-download" class="btn btn-primary" href="#">Download .mp4</a>
+            <button id="reels-download" class="btn btn-primary" type="button">Download .mp4</button>
+            <button id="reels-open-folder" class="btn btn-secondary" type="button" hidden>Open Folder</button>
+            <span id="reels-save-status" class="lede reels-save-status" hidden></span>
             <span id="reels-meta-pill" class="badge badge-muted"></span>
           </div>
-          <details id="reels-plan-details" class="reels-plan-details" hidden>
-            <summary>Timed Segments &amp; Captions</summary>
+          <section id="reels-plan-details" class="reels-plan-details" hidden>
+            <div class="panel-head reels-plan-summary">
+              <h3>Timed Segments &amp; Captions</h3>
+              <button id="reels-copy-plan" class="btn btn-ghost" type="button">Copy Segments &amp; Captions</button>
+            </div>
             <div id="reels-plan-body"></div>
-          </details>
+          </section>
           <div class="reels-history">
             <h3>Recent Reels</h3>
             <div id="reels-history-strip" class="reels-history-strip empty-state">No reels yet.</div>
