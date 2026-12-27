@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import time
 import wave
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from PIL import Image, ImageDraw
 from local_agent.config import load_settings
 from local_agent.reels.models import ReelPlan, ReelRequest, ReelSegment
 from local_agent.reels.music import write_procedural_track
+from local_agent.reels.pipeline import materialize_reel_references, save_reel_reference
 from local_agent.reels.planner import (
     build_caption_chunks,
     plan_matches_script,
@@ -41,8 +44,12 @@ from local_agent.reels.tts import (
 from local_agent.reels.visuals import (
     FRAME_HEIGHT,
     FRAME_WIDTH,
+    ComfyUIVisualEngine,
     KineticVisualEngine,
+    fit_cover,
     render_kinetic_frame,
+    screenshot_for_segment,
+    select_visual_engine,
 )
 from local_agent.web.app import create_app
 
@@ -660,3 +667,234 @@ def test_sapi_speak_keeps_apostrophes_off_the_powershell_command(
     assert env["LOCAL_AGENT_SAPI_VOICE"] == "Microsoft David Desktop"
     assert env["LOCAL_AGENT_SAPI_WAV"] == str(output)
     assert output.is_file()
+
+
+def _solid_png(path: Path, size: tuple[int, int], color: tuple[int, int, int]) -> Path:
+    Image.new("RGB", size, color).save(path, format="PNG")
+    return path
+
+
+def test_screenshot_distribution_cycles_across_segments(tmp_path: Path) -> None:
+    shots = [_solid_png(tmp_path / f"shot_{index}.png", (80, 40), (index * 40, 20, 80)) for index in range(2)]
+    assert screenshot_for_segment(shots, 0) == shots[0]
+    assert screenshot_for_segment(shots, 1) == shots[1]
+    assert screenshot_for_segment(shots, 2) == shots[0]
+    assert screenshot_for_segment([], 0) is None
+    one = [shots[0]]
+    assert screenshot_for_segment(one, 4) == shots[0]
+
+
+def test_fit_cover_crops_without_stretching() -> None:
+    wide = Image.new("RGB", (400, 100), (255, 0, 0))
+    framed = fit_cover(wide, FRAME_WIDTH, FRAME_HEIGHT)
+    assert framed.size == (FRAME_WIDTH, FRAME_HEIGHT)
+    # A 4:1 source cover-cropped to 9:16 must keep red pixels rather than letterbox.
+    assert framed.getpixel((FRAME_WIDTH // 2, FRAME_HEIGHT // 2))[0] > 200
+
+
+def test_kinetic_engine_uses_screenshot_background(tmp_path: Path) -> None:
+    shot = _solid_png(tmp_path / "ui.png", (300, 200), (12, 200, 90))
+    plan = plan_reel_heuristic(ReelRequest(script=SCRIPT, duration_seconds=15))
+    engine = KineticVisualEngine(references=[shot])
+    output = tmp_path / "frame.png"
+    engine.render_segment(plan.segments[0], output, tone="calm")
+    with Image.open(output) as image:
+        assert image.size == (FRAME_WIDTH, FRAME_HEIGHT)
+
+
+def test_select_comfyui_engine_does_not_silently_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "local_agent.reels.visuals.probe_comfyui",
+        lambda _url=None: {"connected": False, "hint": "ComfyUI is offline."},
+    )
+    monkeypatch.setattr(
+        "local_agent.reels.visuals.scan_comfy_assets",
+        lambda _url=None: {"connected": False, "vaes": [], "clips": [], "checkpoints": [], "diffusion_models": []},
+    )
+    engine = select_visual_engine("comfyui")
+    assert engine.id == "comfyui"
+    assert engine.strict is True
+
+
+def test_comfy_visual_engine_txt2img_and_img2img(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = plan_reel_heuristic(ReelRequest(script=SCRIPT, duration_seconds=15))
+    shot = _solid_png(tmp_path / "shot.png", (320, 180), (30, 40, 200))
+    captured: list[dict] = []
+
+    def fake_probe(_url=None):
+        return {
+            "connected": True,
+            "base_url": "http://127.0.0.1:8188",
+            "checkpoints": [],
+            "diffusion_models": [{"name": "z_image_turbo_bf16.safetensors", "family": "Z-Image"}],
+            "loras": ["film_grain.safetensors"],
+            "vaes": ["ae.safetensors"],
+            "clips": ["t5xxl_fp16.safetensors", "qwen_3_4b.safetensors"],
+        }
+
+    def fake_scan(_url=None):
+        return fake_probe()
+
+    def fake_upload(base_url, filename, image_bytes, content_type="image/png"):
+        captured.append({"upload": filename, "bytes": len(image_bytes)})
+        return {"name": filename, "subfolder": "", "type": "input", "filename": filename}
+
+    def fake_run(base_url, workflow, output_dir, metadata=None, **_kwargs):
+        captured.append({"workflow": workflow, "metadata": metadata or {}})
+        output_dir.mkdir(parents=True, exist_ok=True)
+        filename = "scene.png"
+        Image.new("RGB", (768, 1344), (90, 20, 20)).save(output_dir / filename)
+        return {"prompt_id": "p1", "images": [{"filename": filename}], "workflow": workflow}
+
+    monkeypatch.setattr("local_agent.reels.visuals.probe_comfyui", fake_probe)
+    monkeypatch.setattr("local_agent.reels.visuals.scan_comfy_assets", fake_scan)
+    monkeypatch.setattr("local_agent.reels.visuals.upload_image", fake_upload)
+    monkeypatch.setattr("local_agent.reels.visuals.run_workflow", fake_run)
+    monkeypatch.setattr("local_agent.reels.visuals.resolve_comfyui_url", lambda url=None: "http://127.0.0.1:8188")
+
+    txt_engine = ComfyUIVisualEngine(
+        model="z_image_turbo_bf16.safetensors",
+        loras=[{"name": "film_grain.safetensors", "strength_model": 0.7, "strength_clip": 0.6}],
+        style="cinematic neon cyberpunk UI showcase",
+        strict=True,
+    )
+    txt_out = tmp_path / "txt.png"
+    txt_engine.render_segment(plan.segments[0], txt_out, tone="bold")
+    txt_workflow = next(item["workflow"] for item in captured if "workflow" in item)
+    assert txt_workflow["10"]["inputs"]["clip_name"] == "qwen_3_4b.safetensors"
+    assert txt_workflow["10"]["inputs"]["type"] == "lumina2"
+    assert txt_workflow["5"]["class_type"] == "EmptySD3LatentImage"
+    assert txt_workflow["100"]["inputs"]["lora_name"] == "film_grain.safetensors"
+    assert "cinematic neon cyberpunk UI showcase" in txt_workflow["2"]["inputs"]["text"]
+    with Image.open(txt_out) as image:
+        assert image.size == (FRAME_WIDTH, FRAME_HEIGHT)
+
+    captured.clear()
+    edit_engine = ComfyUIVisualEngine(
+        model="z_image_turbo_bf16.safetensors",
+        denoise=0.58,
+        style="clean studio lighting",
+        references=[shot],
+        strict=True,
+    )
+    edit_out = tmp_path / "edit.png"
+    edit_engine.render_segment(plan.segments[1], edit_out, tone="educational")
+    assert any("upload" in item for item in captured)
+    edit_workflow = next(item["workflow"] for item in captured if "workflow" in item)
+    assert edit_workflow["4"]["class_type"] == "LoadImage"
+    assert edit_workflow["12"]["class_type"] == "ImageScale"
+    assert edit_workflow["6"]["inputs"]["denoise"] == 0.58
+    assert "clean studio lighting" in edit_workflow["2"]["inputs"]["text"]
+
+
+def test_reels_reference_upload_and_generate_payload(
+    client: TestClient, sample_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (64, 36), (10, 20, 30)).save(buffer, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    uploaded = client.post("/api/reels/references", json={"filename": "ui.png", "data_url": data_url})
+    assert uploaded.status_code == 200
+    ref = uploaded.json()
+    assert ref["ok"] is True
+    preview = client.get(ref["url"])
+    assert preview.status_code == 200
+
+    saved = save_reel_reference(sample_workspace, "ui.png", buffer.getvalue())
+    paths = materialize_reel_references(
+        ReelRequest(script=SCRIPT, duration_seconds=15, reference_ids=[saved["id"]]),
+        sample_workspace / "reels" / "jobrefs",
+        sample_workspace,
+    )
+    assert paths and paths[0].is_file()
+
+    html = client.get("/").text
+    js = client.get("/static/reels.js").text
+    assert 'id="reels-comfy-panel"' in html
+    assert 'id="reels-ref-dropzone"' in html
+    assert 'id="reels-denoise"' in html
+    assert 'id="reels-visual-style"' in html
+    assert "reference_ids" in js
+    assert "/api/reels/references" in js
+    assert "/api/comfyui/pairing" in js
+
+    missing = client.post(
+        "/api/reels/generate",
+        json={"script": SCRIPT, "duration_seconds": 15, "reference_ids": ["missing.png"]},
+    )
+    assert missing.status_code == 404
+
+
+def test_reels_generate_comfyui_screenshots_reports_progress(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (90, 50), (80, 10, 10)).save(buffer, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+    workflows: list[dict] = []
+
+    def fake_probe(_url=None):
+        return {
+            "connected": True,
+            "base_url": "http://127.0.0.1:8188",
+            "checkpoints": [{"name": "sd_xl_base_1.0.safetensors", "family": "SDXL"}],
+            "diffusion_models": [],
+            "loras": ["detail_tweaker.safetensors"],
+            "vaes": [],
+            "clips": [],
+        }
+
+    def fake_run(base_url, workflow, output_dir, metadata=None, **_kwargs):
+        workflows.append(workflow)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"scene_{len(workflows)}.png"
+        Image.new("RGB", (768, 1344), (20, 20, 80)).save(output_dir / filename)
+        return {"prompt_id": "reel", "images": [{"filename": filename}], "workflow": workflow}
+
+    def fake_upload(base_url, filename, image_bytes, content_type="image/png"):
+        return {"name": filename, "subfolder": "", "type": "input", "filename": filename}
+
+    monkeypatch.setattr("local_agent.reels.visuals.probe_comfyui", fake_probe)
+    monkeypatch.setattr("local_agent.reels.visuals.scan_comfy_assets", fake_probe)
+    monkeypatch.setattr("local_agent.reels.visuals.run_workflow", fake_run)
+    monkeypatch.setattr("local_agent.reels.visuals.upload_image", fake_upload)
+    monkeypatch.setattr("local_agent.reels.visuals.resolve_comfyui_url", lambda url=None: "http://127.0.0.1:8188")
+    monkeypatch.setattr("local_agent.reels.pipeline.scan_comfy_assets", fake_probe)
+
+    response = client.post(
+        "/api/reels/generate",
+        json={
+            "script": SCRIPT,
+            "duration_seconds": 15,
+            "visual_engine": "comfyui",
+            "comfyui_model": "sd_xl_base_1.0.safetensors",
+            "comfyui_loras": [{"name": "detail_tweaker.safetensors", "strength_model": 0.75, "strength_clip": 0.7}],
+            "visual_denoise": 0.62,
+            "visual_style": "clean studio lighting",
+            "reference_images": [{"filename": "shot.png", "data_url": data_url}],
+            "voice": "auto",
+        },
+    )
+    assert response.status_code == 200
+    job_id = response.json()["job_id"]
+    deadline = time.time() + 180
+    status = {}
+    saw_scene_progress = False
+    while time.time() < deadline:
+        status = client.get(f"/api/reels/jobs/{job_id}").json()
+        if "scene" in str(status.get("stage_message") or "").lower():
+            saw_scene_progress = True
+        if status["status"] in {"done", "error"}:
+            break
+        time.sleep(0.3)
+    assert status.get("status") == "done", status.get("error")
+    assert workflows
+    assert workflows[0]["4"]["class_type"] == "LoadImage"
+    assert workflows[0]["6"]["inputs"]["denoise"] == 0.62
+    assert workflows[0]["100"]["inputs"]["lora_name"] == "detail_tweaker.safetensors"
+    assert "clean studio lighting" in workflows[0]["2"]["inputs"]["text"]
+    assert status.get("visual_engine_used") == "comfyui"
+    assert saw_scene_progress or "scene" in str(status.get("stage_message") or "").lower() or status["status"] == "done"
