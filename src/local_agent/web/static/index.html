@@ -40,7 +40,7 @@
         <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
         <button id="update-button" class="btn btn-ghost update-button" type="button">
           Update
-          <span id="app-version" class="version-label">v0.1.8</span>
+          <span id="app-version" class="version-label">v0.1.9</span>
           <span id="update-badge" class="update-dot" hidden></span>
         </button>
         <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
@@ -57,7 +57,7 @@
         </div>
         <p id="update-status" class="lede">Checking GitHub Releases…</p>
         <dl class="meta-list">
-          <div><dt>Current</dt><dd id="update-current">v0.1.8</dd></div>
+          <div><dt>Current</dt><dd id="update-current">v0.1.9</dd></div>
           <div><dt>Latest</dt><dd id="update-latest">—</dd></div>
         </dl>
         <pre id="update-notes" class="report update-notes">Release notes appear here.</pre>
@@ -631,11 +631,19 @@
             <h2>Reels Generator</h2>
             <span id="reels-pace-badge" class="badge badge-muted">0 words</span>
           </div>
-          <p class="lede">Paste a script, pick 15–45 seconds, and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
+          <p class="lede">Write a hook, body, and CTA, pick 15–45 seconds, and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
           <div id="reels-engine-pills" class="reels-pills"></div>
           <label class="stack">
-            <span>Script</span>
-            <textarea id="reels-script" rows="10" placeholder="Write or paste the spoken script…"></textarea>
+            <span>Hook</span>
+            <textarea id="reels-hook" rows="3" placeholder="Stop the scroll in the first sentence…"></textarea>
+          </label>
+          <label class="stack">
+            <span>Body</span>
+            <textarea id="reels-body" rows="6" placeholder="Explain the idea in short spoken sentences…"></textarea>
+          </label>
+          <label class="stack">
+            <span>CTA</span>
+            <textarea id="reels-cta" rows="2" placeholder="Tell viewers what to do next…"></textarea>
           </label>
           <button id="reels-sample" class="btn btn-ghost" type="button">Insert sample hook structure</button>
           <label class="stack reels-duration">
@@ -687,6 +695,12 @@
               </select>
             </label>
           </div>
+          <div class="action-row">
+            <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
+            <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
+          </div>
+          <p id="reels-error" class="lede reels-error" hidden></p>
+          <p id="reels-note" class="lede reels-note" hidden></p>
           <details id="reels-models-drawer" class="reels-models-drawer">
             <summary>Voices &amp; Visual Models (Fitted to Your Hardware)</summary>
             <p id="reels-hardware-summary" class="lede">Detecting GPU, VRAM, and RAM…</p>
@@ -695,12 +709,6 @@
             <h3>Visual models</h3>
             <div id="reels-visual-recs" class="reels-recs"></div>
           </details>
-          <div class="action-row">
-            <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
-            <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
-          </div>
-          <p id="reels-error" class="lede reels-error" hidden></p>
-          <p id="reels-note" class="lede reels-note" hidden></p>
         </aside>
         <section class="panel reels-stage">
           <div class="panel-head">

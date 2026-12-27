@@ -2,13 +2,25 @@
   const $ = (id) => document.getElementById(id);
   if (!$("view-reels")) return;
 
-  const SAMPLE = [
-    "Stop scrolling — this 30-second trick changes how you plan your day.",
-    "Most people start with a huge to-do list and freeze.",
-    "Pick one outcome, write the first tiny step, and start a 10-minute timer.",
-    "When the timer ends, you already have momentum.",
-    "Save this and try it before lunch.",
-  ].join("\n");
+  const SAMPLE = {
+    hook: "Stop scrolling — this 30-second trick changes how you plan your day.",
+    body: [
+      "Most people start with a huge to-do list and freeze.",
+      "Pick one outcome, write the first tiny step, and start a 10-minute timer.",
+      "When the timer ends, you already have momentum.",
+    ].join("\n"),
+    cta: "Save this and try it before lunch.",
+  };
+
+  function sectionValue(id) {
+    return ($(id) && $(id).value ? $(id).value : "").trim();
+  }
+
+  function combinedScript() {
+    return [sectionValue("reels-hook"), sectionValue("reels-body"), sectionValue("reels-cta")]
+      .filter(Boolean)
+      .join("\n");
+  }
 
   const state = {
     capabilities: null,
@@ -25,12 +37,12 @@
   }
 
   function updatePace() {
-    const count = words($("reels-script").value).length;
+    const count = words(combinedScript()).length;
     const seconds = Number($("reels-duration").value || 30);
     const pace = seconds ? (count / seconds).toFixed(1) : "0.0";
     $("reels-pace-badge").textContent = `${count} words · ${pace} w/s`;
     $("reels-duration-label").textContent = `${seconds} seconds`;
-    $("reels-sample").hidden = Boolean($("reels-script").value.trim());
+    $("reels-sample").hidden = Boolean(combinedScript());
   }
 
   function showError(message) {
@@ -75,11 +87,17 @@
   }
 
   function requestBody() {
-    const script = $("reels-script").value.trim();
-    if (!script) throw new Error("Paste or write a script first.");
+    const hook = sectionValue("reels-hook");
+    const body = sectionValue("reels-body");
+    const cta = sectionValue("reels-cta");
+    const script = combinedScript();
+    if (!script) throw new Error("Write a hook, body, or CTA first.");
     const comfyModel = $("reels-comfy-model") ? $("reels-comfy-model").value : "";
     return {
       script,
+      hook: hook || null,
+      body: body || null,
+      cta: cta || null,
       duration_seconds: Number($("reels-duration").value || 30),
       tone: $("reels-tone").value,
       voice: $("reels-voice").value || "auto",
@@ -467,11 +485,15 @@
     }
   }
 
-  $("reels-script").addEventListener("input", updatePace);
+  $("reels-hook").addEventListener("input", updatePace);
+  $("reels-body").addEventListener("input", updatePace);
+  $("reels-cta").addEventListener("input", updatePace);
   $("reels-duration").addEventListener("input", updatePace);
   $("reels-sample").addEventListener("click", () => {
-    if ($("reels-script").value.trim()) return;
-    $("reels-script").value = SAMPLE;
+    if (combinedScript()) return;
+    $("reels-hook").value = SAMPLE.hook;
+    $("reels-body").value = SAMPLE.body;
+    $("reels-cta").value = SAMPLE.cta;
     updatePace();
   });
   $("reels-preview-plan").addEventListener("click", previewPlan);
