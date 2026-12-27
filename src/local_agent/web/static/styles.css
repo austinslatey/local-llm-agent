@@ -1925,3 +1925,57 @@ html[data-theme="light"] .context-popover {
     width: auto;
   }
 }
+
+.reels-comfy-panel {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0.75rem 0;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: var(--bg-soft);
+}
+
+.reels-comfy-panel input[type="text"],
+.reels-comfy-panel select {
+  width: 100%;
+}
+
+.reels-ref-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.reels-ref-thumb {
+  position: relative;
+  width: 4.4rem;
+}
+
+.reels-ref-thumb img {
+  width: 4.4rem;
+  height: 7.2rem;
+  object-fit: cover;
+  border-radius: 0.55rem;
+  border: 1px solid var(--line);
+  display: block;
+}
+
+.reels-ref-thumb button {
+  position: absolute;
+  top: 0.2rem;
+  right: 0.2rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.7rem;
+}
+
+.reels-denoise-row label {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.reels-denoise-row input[type="range"] {
+  width: min(16rem, 100%);
+}

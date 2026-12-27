@@ -82,6 +82,11 @@ class ComfyUploadRequest(BaseModel):
     comfyui_url: str | None = None
 
 
+class ReelReferenceUploadRequest(BaseModel):
+    filename: str = "screenshot.png"
+    data_url: str = Field(..., min_length=1)
+
+
 class ComfyGenerateRequest(BaseModel):
     prompt: str = ""
     negative_prompt: str = ""

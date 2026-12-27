@@ -30,6 +30,7 @@
     savedPath: null,
     poll: null,
     generating: false,
+    references: [],
   };
 
   function words(text) {
@@ -93,6 +94,8 @@
     const script = combinedScript();
     if (!script) throw new Error("Write a hook, body, or CTA first.");
     const comfyModel = $("reels-comfy-model") ? $("reels-comfy-model").value : "";
+    const loraName = $("reels-lora") ? $("reels-lora").value : "";
+    const loraStrength = Number(($("reels-lora-strength") && $("reels-lora-strength").value) || 0.8);
     return {
       script,
       hook: hook || null,
@@ -104,6 +107,12 @@
       music_mood: $("reels-music").value,
       visual_engine: $("reels-visual").value,
       comfyui_model: comfyModel || null,
+      comfyui_loras: loraName ? [{ name: loraName, strength_model: loraStrength, strength_clip: loraStrength }] : [],
+      comfyui_clip: $("reels-clip") && $("reels-clip").value ? $("reels-clip").value : null,
+      comfyui_vae: $("reels-vae") && $("reels-vae").value ? $("reels-vae").value : null,
+      visual_denoise: Number(($("reels-denoise") && $("reels-denoise").value) || 0.6),
+      visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
+      reference_ids: state.references.map((item) => item.id),
       llm_model: $("reels-llm-model") ? $("reels-llm-model").value || "auto" : "auto",
       provider: $("provider-select") ? $("provider-select").value : null,
       model: $("model-select") && $("model-select").value ? $("model-select").value : null,
@@ -154,6 +163,8 @@
     if (payload.recommendations) renderRecommendations(payload.recommendations);
     fillLlmModels(payload.llm_models || []);
     fillComfyModels(payload);
+    fillComfyCompanions(payload);
+    updateComfyPanel();
     const badge = $("reels-comfy-badge");
     if (badge) {
       const live = Boolean(comfy && comfy.available);
@@ -191,18 +202,145 @@
     if (!modelSelect) return;
     const currentModel = modelSelect.value;
     const catalog = payload.comfyui || {};
-    const names = [
-      ...((catalog.checkpoints || []).map((item) => item.name || item)),
-      ...((catalog.diffusion_models || []).map((item) => item.name || item)),
-    ].filter(Boolean);
-    for (const name of names) {
-      if ([...modelSelect.options].some((option) => option.value === name)) continue;
+    modelSelect.innerHTML = `<option value="">Auto checkpoint</option>`;
+    const models = [
+      ...((catalog.checkpoints || []).map((item) => ({
+        name: item.name || item,
+        family: item.family || "Checkpoint",
+        kind: "checkpoint",
+      }))),
+      ...((catalog.diffusion_models || []).map((item) => ({
+        name: item.name || item,
+        family: item.family || "Diffusion",
+        kind: "unet",
+      }))),
+    ].filter((item) => item.name);
+    for (const item of models) {
       const option = document.createElement("option");
-      option.value = name;
-      option.textContent = name;
+      option.value = item.name;
+      option.dataset.kind = item.kind;
+      option.dataset.family = item.family;
+      option.textContent = `${item.family} · ${item.name}`;
       modelSelect.appendChild(option);
     }
     if ([...modelSelect.options].some((option) => option.value === currentModel)) modelSelect.value = currentModel;
+  }
+
+  function fillSelectOptions(select, values, autoLabel) {
+    if (!select) return;
+    const current = select.value;
+    select.innerHTML = "";
+    const auto = document.createElement("option");
+    auto.value = "";
+    auto.textContent = autoLabel;
+    select.appendChild(auto);
+    for (const value of values || []) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value;
+      select.appendChild(option);
+    }
+    if ([...select.options].some((option) => option.value === current)) select.value = current;
+  }
+
+  function fillComfyCompanions(payload) {
+    const catalog = payload.comfyui || {};
+    fillSelectOptions($("reels-lora"), catalog.loras || [], "None");
+    fillSelectOptions($("reels-clip"), catalog.text_encoders || catalog.clips || [], "Auto");
+    fillSelectOptions($("reels-vae"), catalog.vaes || [], "Auto");
+    refreshReelPairing();
+  }
+
+  function selectedComfyModel() {
+    const select = $("reels-comfy-model");
+    if (!select || !select.value) return null;
+    const option = select.selectedOptions[0];
+    return {
+      name: select.value,
+      kind: (option && option.dataset.kind) || "checkpoint",
+      family: (option && option.dataset.family) || "",
+    };
+  }
+
+  async function refreshReelPairing() {
+    const summary = $("reels-companion-summary");
+    const model = selectedComfyModel();
+    if (!summary) return;
+    if (!model || model.kind !== "unet") {
+      summary.textContent = model
+        ? "Checkpoint models include their own CLIP and VAE."
+        : "Companion CLIP / VAE are paired automatically for the selected diffusion model.";
+      return;
+    }
+    try {
+      const params = new URLSearchParams({ model: model.name, model_type: "unet" });
+      if ($("reels-clip") && $("reels-clip").value) params.set("clip", $("reels-clip").value);
+      if ($("reels-vae") && $("reels-vae").value) params.set("vae", $("reels-vae").value);
+      const pairing = await api(`/api/comfyui/pairing?${params.toString()}`);
+      const clipLabel = pairing.clips && pairing.clips.length > 1 ? pairing.clips.join(" + ") : pairing.clip || "none";
+      summary.textContent = pairing.error
+        ? pairing.error
+        : `Using ${clipLabel} (${pairing.clip_type || "clip"}) and VAE ${pairing.vae || "none"}.`;
+    } catch (error) {
+      summary.textContent = error.message;
+    }
+  }
+
+  function updateComfyPanel() {
+    const panel = $("reels-comfy-panel");
+    if (!panel) return;
+    panel.hidden = false;
+    const denoiseRow = $("reels-denoise-row");
+    if (denoiseRow) denoiseRow.hidden = !state.references.length;
+  }
+
+  function denoiseLabel(value) {
+    const amount = Number(value);
+    if (amount <= 0.4) return `${amount.toFixed(2)} · Subtle stylize`;
+    if (amount >= 0.8) return `${amount.toFixed(2)} · Heavy reimagine`;
+    return `${amount.toFixed(2)} · Balanced restyle`;
+  }
+
+  function renderReferenceThumbs() {
+    const root = $("reels-ref-thumbs");
+    if (!root) return;
+    root.innerHTML = "";
+    root.hidden = !state.references.length;
+    for (const item of state.references) {
+      const card = document.createElement("div");
+      card.className = "reels-ref-thumb";
+      card.innerHTML = `<img src="${escapeHtml(item.url)}" alt="Reference screenshot" /><button type="button" class="btn btn-ghost" data-remove-ref="${escapeHtml(item.id)}">Remove</button>`;
+      root.appendChild(card);
+    }
+    root.querySelectorAll("[data-remove-ref]").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.references = state.references.filter((item) => item.id !== button.dataset.removeRef);
+        renderReferenceThumbs();
+        updateComfyPanel();
+      });
+    });
+    updateComfyPanel();
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Could not read the screenshot."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadReferenceFiles(files) {
+    for (const file of files) {
+      const dataUrl = await fileToDataUrl(file);
+      const payload = await api("/api/reels/references", {
+        method: "POST",
+        body: JSON.stringify({ filename: file.name || "screenshot.png", data_url: dataUrl }),
+      });
+      state.references.push(payload);
+    }
+    renderReferenceThumbs();
   }
 
   function renderRecommendations(payload) {
@@ -294,6 +432,8 @@
     }
     $("reels-visual").value = "comfyui";
     if (item.comfy_model) $("reels-comfy-model").value = item.comfy_model;
+    updateComfyPanel();
+    refreshReelPairing();
   }
 
   async function installVoice(voiceId, button) {
@@ -531,6 +671,7 @@
       if (!state.recommendations) {
         renderRecommendations(await api("/api/reels/recommendations"));
       }
+      if (state.capabilities) fillComfyModels(state.capabilities);
       await refreshHistory();
     } catch (error) {
       showError(error.message);
@@ -550,6 +691,57 @@
   });
   $("reels-preview-plan").addEventListener("click", previewPlan);
   $("reels-generate").addEventListener("click", generate);
+  if ($("reels-visual")) $("reels-visual").addEventListener("change", updateComfyPanel);
+  if ($("reels-comfy-model")) $("reels-comfy-model").addEventListener("change", refreshReelPairing);
+  if ($("reels-clip")) $("reels-clip").addEventListener("change", refreshReelPairing);
+  if ($("reels-vae")) $("reels-vae").addEventListener("change", refreshReelPairing);
+  if ($("reels-lora-strength")) {
+    $("reels-lora-strength").addEventListener("input", () => {
+      $("reels-lora-strength-value").textContent = Number($("reels-lora-strength").value).toFixed(2);
+    });
+  }
+  if ($("reels-denoise")) {
+    $("reels-denoise").addEventListener("input", () => {
+      $("reels-denoise-value").textContent = denoiseLabel($("reels-denoise").value);
+    });
+  }
+  const dropzone = $("reels-ref-dropzone");
+  if (dropzone) {
+    dropzone.addEventListener("click", () => $("reels-ref-input").click());
+    dropzone.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        $("reels-ref-input").click();
+      }
+    });
+    dropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
+    dropzone.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const files = [...((event.dataTransfer && event.dataTransfer.files) || [])];
+      try {
+        if (files.length) await uploadReferenceFiles(files);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+  }
+  if ($("reels-ref-input")) {
+    $("reels-ref-input").addEventListener("change", async () => {
+      const files = [...($("reels-ref-input").files || [])];
+      try {
+        if (files.length) await uploadReferenceFiles(files);
+      } catch (error) {
+        showError(error.message);
+      }
+      $("reels-ref-input").value = "";
+    });
+  }
+  updateComfyPanel();
   $("reels-copy-plan").addEventListener("click", async () => {
     if (!state.plan) return;
     await copyText(formatPlan(state.plan), $("reels-copy-plan"));
