@@ -15,12 +15,12 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from local_agent import __version__
-from local_agent.agent import Agent, AgentResult, chat_history_from_messages
+from local_agent.agent import Agent, AgentResult, chat_history_from_messages, sanitize_history
 from local_agent.comfyui import (
     DEFAULT_COMFYUI_URL,
     ComfyUIError,
@@ -35,11 +35,30 @@ from local_agent.comfyui import (
     save_local_image,
     upload_image,
 )
+from local_agent.compaction import (
+    compact_history,
+    default_compact_at,
+    estimate_breakdown,
+    resolve_context_window,
+)
 from local_agent.config import Settings, bundled_static_dir, load_settings
-from local_agent.email_mailbox import email_status
+from local_agent.email_mailbox import (
+    MailboxError,
+    disconnect_imap_account,
+    email_status,
+    save_imap_account,
+)
 from local_agent.evals.runner import load_dataset, run_evals
+from local_agent.gmail_oauth import (
+    GmailOAuthError,
+    disconnect_gmail,
+    exchange_code,
+    google_status,
+    save_client_config,
+    start_oauth,
+)
 from local_agent.hardware import detect_hardware
-from local_agent.llm import ChatModel, LocalLLM, probe_server
+from local_agent.llm import ChatModel, LocalLLM, probe_server, pull_ollama_model
 from local_agent.mcp_client import MCPClientManager
 from local_agent.mcp_server.server import list_builtin_tools
 from local_agent.mcp_server.workspace import (
@@ -52,6 +71,7 @@ from local_agent.mcp_server.workspace import (
     read_file,
 )
 from local_agent.mock_llm import MockLLM
+from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
 from local_agent.tracing import (
     JsonlTracer,
@@ -70,7 +90,11 @@ from local_agent.web.schemas import (
     ComfyEnhanceRequest,
     ComfyGenerateRequest,
     ComfyUploadRequest,
+    ContextUsageRequest,
     EvalRunRequest,
+    GoogleClientRequest,
+    ImapAccountRequest,
+    PullModelRequest,
     RunRequest,
     TaskCreateRequest,
 )
@@ -83,7 +107,9 @@ EVAL_LIST_LIMIT = 50
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI app bound to a workspace and runs directory."""
-    base_settings = settings or load_settings()
+    base_settings = settings or load_settings(live=True)
+    if not base_settings.live_mailbox:
+        base_settings.live_mailbox = True
     ensure_workspace(base_settings.workspace)
     base_settings.traces_dir.mkdir(parents=True, exist_ok=True)
     base_settings.evals_dir.mkdir(parents=True, exist_ok=True)
@@ -130,6 +156,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tools": tools,
             "tools_error": tools_error,
             "email": email_status(connect=False),
+            "google": google_status(),
+            "context_window": current.context_window,
             "version": __version__,
         }
 
@@ -214,6 +242,167 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "summary": payload["hardware_summary"],
             "top_pick": payload["top_pick"],
             "recommendations": payload["recommendations"],
+        }
+
+    @app.post("/api/hardware/pull")
+    async def hardware_pull(payload: PullModelRequest) -> dict[str, Any]:
+        try:
+            result = await asyncio.to_thread(pull_ollama_model, app.state.settings, payload.model)
+        except Exception as exc:  # noqa: BLE001 - surface pull failures to Settings
+            return {
+                "ok": False,
+                "error": str(exc),
+                "hint": "Start Ollama (`ollama serve`) and try Install again.",
+            }
+        return result
+
+    @app.get("/api/auth/google/status")
+    def google_auth_status() -> dict[str, Any]:
+        return google_status()
+
+    @app.post("/api/auth/google/client")
+    def google_auth_client(payload: GoogleClientRequest) -> dict[str, Any]:
+        try:
+            saved = save_client_config(client_id=payload.client_id, client_secret=payload.client_secret)
+        except GmailOAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **saved, **google_status()}
+
+    @app.post("/api/auth/google/start")
+    async def google_auth_start(request: Request) -> dict[str, Any]:
+        redirect_uri = str(request.base_url).rstrip("/") + "/api/auth/google/callback"
+        client_id = None
+        client_secret = None
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - empty body is allowed when the client id is already saved
+            body = {}
+        if isinstance(body, dict):
+            client_id = body.get("client_id")
+            client_secret = body.get("client_secret")
+        open_browser = str(body.get("open_browser", True)).lower() not in {"0", "false", "no"}
+        try:
+            return start_oauth(
+                redirect_uri=redirect_uri,
+                client_id=client_id,
+                client_secret=client_secret,
+                open_browser=open_browser,
+            )
+        except GmailOAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/auth/google/callback")
+    def google_auth_callback(
+        code: str | None = None,
+        state: str | None = None,
+        error: str | None = None,
+    ) -> HTMLResponse:
+        if error:
+            return HTMLResponse(_oauth_result_page(False, f"Google sign-in failed: {error}"), status_code=400)
+        if not code or not state:
+            return HTMLResponse(_oauth_result_page(False, "Missing OAuth code or state."), status_code=400)
+        try:
+            tokens = exchange_code(code=code, state=state)
+        except GmailOAuthError as exc:
+            return HTMLResponse(_oauth_result_page(False, str(exc)), status_code=400)
+        email = tokens.get("email") or "your Google account"
+        return HTMLResponse(
+            _oauth_result_page(True, f"Connected as {email}. You can close this tab and return to Local LLM Agent.")
+        )
+
+    @app.post("/api/auth/google/disconnect")
+    def google_auth_disconnect() -> dict[str, Any]:
+        return disconnect_gmail()
+
+    @app.get("/api/email/status")
+    def mailbox_status() -> dict[str, Any]:
+        return email_status(connect=False)
+
+    @app.post("/api/email/imap")
+    def save_imap(payload: ImapAccountRequest) -> dict[str, Any]:
+        try:
+            saved = save_imap_account(
+                user=payload.user,
+                password=payload.password,
+                host=payload.host,
+                port=payload.port,
+                folder=payload.folder,
+                use_ssl=payload.ssl,
+            )
+        except MailboxError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "imap": saved, "email": email_status(connect=False)}
+
+    @app.post("/api/email/imap/disconnect")
+    def imap_disconnect() -> dict[str, Any]:
+        disconnect_imap_account()
+        return {"ok": True, "email": email_status(connect=False)}
+
+    @app.post("/api/context/usage")
+    async def context_usage(payload: ContextUsageRequest) -> dict[str, Any]:
+        window = resolve_context_window(payload.context_window or app.state.settings.context_window)
+        compact_at = payload.compact_at_tokens or default_compact_at(window)
+        tools: list[dict[str, Any]] = []
+        try:
+            discovered, _error = await _discover_tools(app.state.settings)
+            tools = [
+                {"type": "function", "function": {"name": item.get("name"), "description": item.get("description")}}
+                for item in discovered
+            ]
+        except Exception:  # noqa: BLE001 - usage can still be estimated without tools
+            tools = []
+        history = sanitize_history(payload.history)
+        breakdown = estimate_breakdown(
+            system_prompt=load_system_prompt(app.state.settings.prompt_version),
+            tools=tools,
+            messages=history,
+            prompt=payload.prompt,
+            context_window=window,
+            compact_at_tokens=compact_at,
+        )
+        return {"ok": True, "context_usage": breakdown}
+
+    @app.post("/api/context/compact")
+    async def context_compact(payload: ContextUsageRequest) -> dict[str, Any]:
+        try:
+            current = _override_settings(
+                app.state.settings,
+                provider=payload.provider,
+                model=payload.model,
+                base_url=payload.base_url,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        window = resolve_context_window(payload.context_window or current.context_window)
+        compact_at = payload.compact_at_tokens or default_compact_at(window)
+        history = sanitize_history(payload.history)
+        before = estimate_breakdown(
+            system_prompt=load_system_prompt(current.prompt_version),
+            messages=history,
+            prompt=payload.prompt,
+            context_window=window,
+            compact_at_tokens=compact_at,
+        )
+        model: ChatModel | None
+        try:
+            model = LocalLLM(current, context_window=window)
+        except Exception:  # noqa: BLE001 - fallback compaction still works
+            model = None
+        compacted, summary = await asyncio.to_thread(compact_history, history, model=model)
+        after = estimate_breakdown(
+            system_prompt=load_system_prompt(current.prompt_version),
+            messages=compacted,
+            prompt=payload.prompt,
+            context_window=window,
+            compact_at_tokens=compact_at,
+        )
+        return {
+            "ok": True,
+            "history": compacted,
+            "summary": summary,
+            "before_tokens": before["used"],
+            "after_tokens": after["used"],
+            "context_usage": after,
         }
 
     @app.post("/api/run")
@@ -573,6 +762,9 @@ def _override_settings(
         prompt_version=settings.prompt_version,
         runs_dir=settings.runs_dir,
         api_key=settings.api_key,
+        live_mailbox=settings.live_mailbox,
+        context_window=settings.context_window,
+        compact_at_tokens=settings.compact_at_tokens,
     )
 
 
@@ -622,7 +814,13 @@ async def _execute_run(
         raise ValueError("Prompt must not be empty.")
 
     mock_delay = 0.45 if payload.mock and emit is not None else 0.0
-    model: ChatModel = MockLLM(step_delay=mock_delay) if payload.mock else LocalLLM(settings)
+    context_window = resolve_context_window(payload.context_window or settings.context_window)
+    compact_at = payload.compact_at_tokens or settings.compact_at_tokens or default_compact_at(context_window)
+    model: ChatModel = (
+        MockLLM(step_delay=mock_delay)
+        if payload.mock
+        else LocalLLM(settings, context_window=context_window)
+    )
     trace_path = _unique_trace_path(settings.traces_dir)
     tracer = JsonlTracer(
         trace_path,
@@ -649,6 +847,8 @@ async def _execute_run(
             dry_run=payload.dry_run,
             confirm=None,
             tracer=sink,
+            context_window=context_window,
+            compact_at_tokens=compact_at,
         )
         result = await agent.run(prompt, history=payload.history)
 
@@ -680,6 +880,10 @@ def _serialize_run(
         "dry_run": payload.dry_run,
         "mock": payload.mock,
         "history": history,
+        "context_usage": result.context_usage,
+        "compacted": result.compacted,
+        "context_window": payload.context_window,
+        "compact_at_tokens": payload.compact_at_tokens,
     }
 
 
@@ -837,6 +1041,25 @@ def _enhance_image_prompt(settings: Settings, payload: ComfyEnhanceRequest) -> s
     if not text:
         raise RuntimeError("The local LLM returned an empty prompt.")
     return text
+
+
+def _oauth_result_page(ok: bool, message: str) -> str:
+    title = "Connected!" if ok else "Could not connect"
+    color = "#0f766e" if ok else "#be123c"
+    safe = (
+        message.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>
+body {{ font-family: Segoe UI, sans-serif; background:#0c1015; color:#e8eef5; display:grid; place-items:center; min-height:100vh; margin:0; }}
+.card {{ background:#141a22; border:1px solid #2a3544; border-radius:16px; padding:28px 32px; max-width:32rem; }}
+h1 {{ margin:0 0 8px; color:{color}; }}
+p {{ margin:0; line-height:1.5; }}
+</style></head>
+<body><div class="card"><h1>{title}</h1><p>{safe}</p></div></body></html>"""
 
 
 def _workspace_http_error(exc: WorkspaceError) -> HTTPException:

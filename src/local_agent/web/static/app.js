@@ -1,8 +1,18 @@
 const PRESETS = {
-  triage:
-    "Triage the inbox, create tasks for every action item, and write a daily brief to notes/daily-brief.md.",
-  tasks: "List the high-priority open tasks.",
-  search: "Search the notes for Atlas and summarize what you find.",
+  unread: "Summarize my unread emails.",
+  reply: "What needs a reply today?",
+  tasks: "List my open tasks.",
+};
+
+const CONTEXT_WINDOWS = {
+  auto: 8192,
+  4096: 4096,
+  8192: 8192,
+  16384: 16384,
+  32768: 32768,
+  65536: 65536,
+  131072: 131072,
+  262144: 262144,
 };
 
 const state = {
@@ -15,6 +25,10 @@ const state = {
   update: null,
   pendingTools: [],
   thinkingCard: null,
+  contextWindowKey: localStorage.getItem("local-agent-context-window") || "auto",
+  compactAt: Number(localStorage.getItem("local-agent-compact-at") || 0) || null,
+  contextUsage: null,
+  settingsPane: "email",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,22 +61,31 @@ async function api(path, options = {}) {
   return payload;
 }
 
+function selectedContextWindow() {
+  const key = String(state.contextWindowKey || "auto");
+  return CONTEXT_WINDOWS[key] || 8192;
+}
+
+function selectedCompactAt() {
+  const windowSize = selectedContextWindow();
+  const custom = Number(state.compactAt || $("compact-at-input")?.value || 0);
+  if (custom > 0) return Math.min(windowSize, Math.max(512, custom));
+  return Math.round(windowSize * 0.85);
+}
+
 function currentRunOptions() {
   return {
     provider: $("provider-select").value,
     model: $("model-select").value || undefined,
     dry_run: $("dry-run-toggle").checked,
-    mock: $("mock-toggle").checked,
+    mock: false,
+    context_window: selectedContextWindow(),
+    compact_at_tokens: selectedCompactAt(),
   };
 }
 
 function renderConnection(status) {
   const badge = $("connection-badge");
-  if ($("mock-toggle").checked) {
-    badge.className = badgeClass("warn");
-    badge.textContent = "Mock mode";
-    return;
-  }
   if (status && status.connected) {
     const label = status.provider === "lmstudio" ? "LM Studio" : status.provider === "ollama" ? "Ollama" : "Custom LLM";
     badge.className = badgeClass("ok");
@@ -79,9 +102,6 @@ function fillModelSelect(select, status) {
   if (status.model && !models.includes(status.model)) {
     models.unshift(status.model);
   }
-  if ($("mock-toggle").checked && !models.includes("mock-llm")) {
-    models.unshift("mock-llm");
-  }
   const previous = select.value;
   select.innerHTML = "";
   for (const name of models.length ? models : [status.model || "local-model"]) {
@@ -90,11 +110,11 @@ function fillModelSelect(select, status) {
     option.textContent = name;
     select.appendChild(option);
   }
-  const preferred = $("mock-toggle").checked ? "mock-llm" : previous || status.model;
+  const preferred = previous || status.model;
   if ([...select.options].some((option) => option.value === preferred)) {
     select.value = preferred;
   } else {
-    select.value = $("mock-toggle").checked ? "mock-llm" : status.model;
+    select.value = status.model;
   }
 }
 
@@ -149,7 +169,7 @@ async function refreshStatus() {
     provider: $("provider-select").value,
   });
   const model = $("model-select").value;
-  if (model && model !== "mock-llm") {
+  if (model) {
     params.set("model", model);
   }
   $("connection-badge").textContent = "Checking…";
@@ -166,6 +186,12 @@ async function refreshStatus() {
     fillModels(status);
     renderTools(status.tools);
     renderConnection(status);
+    if ($("settings-workspace")) $("settings-workspace").value = status.workspace || "";
+    if ($("settings-base-url") && !$("settings-base-url").value) {
+      $("settings-base-url").value = status.base_url || "";
+    }
+    renderEmailStatus(status.email, status.google);
+    refreshContextUsage();
   } catch (error) {
     $("connection-badge").className = badgeClass("bad");
     $("connection-badge").textContent = "Status error";
@@ -268,11 +294,11 @@ function conversationRoot() {
 function emptyChatMarkup() {
   return `
     <div class="empty-state chat-empty">
-      <p>Ask anything about your workspace. I can triage the inbox, manage tasks, and search notes.</p>
+      <p>Ask about your live inbox, tasks, or workspace. Connect Gmail in Settings if email is not linked yet.</p>
       <div class="preset-row" id="chat-suggestions">
-        <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
-        <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
-        <button class="chip" data-preset="search" type="button">Search Project Docs</button>
+        <button class="chip" data-preset="unread" type="button">Summarize my unread emails</button>
+        <button class="chip" data-preset="reply" type="button">What needs a reply today?</button>
+        <button class="chip" data-preset="tasks" type="button">List my open tasks</button>
       </div>
     </div>
   `;
@@ -520,6 +546,10 @@ async function runAgent() {
         updateThinkingStep(`Got result from ${event.name || "tool"}`);
         appendToolCard(event);
       }
+      if (event.type === "context_compacted") {
+        appendCompactPill(event);
+        refreshContextUsage();
+      }
       if (event.type === "run_complete") finalResult = event.result;
       if (event.type === "run_error") throw new Error(event.error || "Run failed");
     });
@@ -529,11 +559,14 @@ async function runAgent() {
     finishThinkingCard(finalResult.status);
     appendAnswer(finalResult.output, finalResult.status);
     updateRunMeta(finalResult);
-    state.history = [
-      ...state.history,
-      { role: "user", content: prompt },
-      { role: "assistant", content: finalResult.output || "" },
-    ];
+    state.history = finalResult.history && finalResult.history.length
+      ? finalResult.history
+      : [
+          ...state.history,
+          { role: "user", content: prompt },
+          { role: "assistant", content: finalResult.output || "" },
+        ];
+    if (finalResult.context_usage) renderContextUsage(finalResult.context_usage);
     $("run-indicator").className = badgeClass(finalResult.status === "completed" ? "ok" : "bad");
     $("run-indicator").textContent = finalResult.status;
     await refreshWorkspace();
@@ -553,7 +586,7 @@ async function runAgent() {
 
 function renderUpdateModal(payload) {
   state.update = payload;
-  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.5";
+  const current = payload.current_version ? `v${String(payload.current_version).replace(/^v/, "")}` : "v0.1.6";
   const latest = payload.latest_version ? `v${String(payload.latest_version).replace(/^v/, "")}` : "—";
   $("app-version").textContent = current;
   $("update-current").textContent = current;
@@ -590,7 +623,7 @@ async function checkForUpdate({ open = false } = {}) {
     renderUpdateModal(payload);
   } catch (error) {
     renderUpdateModal({
-      current_version: "0.1.5",
+      current_version: "0.1.6",
       update_available: false,
       error: error.message,
     });
@@ -909,7 +942,7 @@ async function runEvals(mock) {
         tag: $("eval-tag").value || null,
         limit: limitValue ? Number(limitValue) : null,
         provider: $("provider-select").value,
-        model: $("model-select").value === "mock-llm" ? undefined : $("model-select").value,
+        model: $("model-select").value || undefined,
       }),
     });
     renderEvalSummary(payload.summary, payload.results, payload.report, payload.id);
@@ -999,7 +1032,6 @@ function selectStudioModel(tag) {
     }
     studio.value = tag;
   }
-  $("mock-toggle").checked = false;
   renderConnection(state.status);
   switchTab("studio");
 }
@@ -1078,13 +1110,17 @@ function renderModelRecs() {
       <div class="model-card-actions">
         <code>${escapeHtml(row.pull_command || `ollama pull ${row.ollama_tag}`)}</code>
         <button class="btn btn-ghost copy-pull" type="button">Copy pull</button>
-        <button class="btn btn-secondary use-model" type="button">Use Model</button>
+        <button class="btn btn-secondary install-model" type="button">${row.installed ? "Installed" : "Install"}</button>
+        <button class="btn btn-secondary use-model" type="button">Use in Chat</button>
       </div>
     `;
     card.querySelector(".copy-pull").addEventListener("click", (event) => {
       copyText(row.pull_command || `ollama pull ${row.ollama_tag}`, event.currentTarget);
     });
     card.querySelector(".use-model").addEventListener("click", () => selectStudioModel(row.ollama_tag));
+    const install = card.querySelector(".install-model");
+    install.disabled = Boolean(row.installed);
+    install.addEventListener("click", () => installOllamaModel(row.ollama_tag, install));
     root.appendChild(card);
   }
 }
@@ -1108,10 +1144,25 @@ function switchTab(name) {
     view.classList.toggle("is-active", view.id === `view-${name}`);
   }
   if (name === "workspace") refreshWorkspace();
-  if (name === "traces") refreshTraces();
-  if (name === "evals") refreshEvals();
-  if (name === "hardware") refreshHardware();
+  if (name === "settings") showSettingsPane(state.settingsPane || "email");
   if (name === "images") document.dispatchEvent(new Event("studio:images"));
+}
+
+function showSettingsPane(name) {
+  state.settingsPane = name;
+  for (const button of document.querySelectorAll(".settings-link")) {
+    button.classList.toggle("is-active", button.dataset.settings === name);
+  }
+  for (const pane of document.querySelectorAll(".settings-pane")) {
+    pane.classList.toggle("is-active", pane.id === `settings-${name}`);
+  }
+  if (name === "traces") {
+    refreshTraces();
+    refreshEvals();
+  }
+  if (name === "hardware") refreshHardware();
+  if (name === "email") refreshEmailSettings();
+  if (name === "connections") refreshConnectionSettings();
 }
 
 function bindEvents() {
@@ -1130,10 +1181,6 @@ function bindEvents() {
     refreshStatus();
   });
   $("studio-model-select").addEventListener("change", () => syncModel(true));
-  $("mock-toggle").addEventListener("change", () => {
-    renderConnection(state.status);
-    if (state.status) fillModels(state.status);
-  });
   $("chat-form").addEventListener("submit", (event) => {
     event.preventDefault();
     runAgent();
@@ -1156,6 +1203,7 @@ function bindEvents() {
     $("meta-latency").textContent = "—";
     $("meta-tokens").textContent = "—";
     $("meta-trace").textContent = "—";
+    refreshContextUsage();
   });
   bindPresetChips();
   $("update-button").addEventListener("click", () => checkForUpdate({ open: true }));
@@ -1185,6 +1233,45 @@ function bindEvents() {
   $("eval-mock").addEventListener("click", () => runEvals(true));
   $("eval-live").addEventListener("click", () => runEvals(false));
   $("eval-filter").addEventListener("input", renderEvalCases);
+  for (const button of document.querySelectorAll(".settings-link")) {
+    button.addEventListener("click", () => showSettingsPane(button.dataset.settings));
+  }
+  $("context-button").addEventListener("click", (event) => {
+    event.stopPropagation();
+    $("context-popover").hidden = !$("context-popover").hidden;
+    refreshContextUsage();
+  });
+  document.addEventListener("click", (event) => {
+    const popover = $("context-popover");
+    if (!popover || popover.hidden) return;
+    if (popover.contains(event.target) || event.target === $("context-button")) return;
+    popover.hidden = true;
+  });
+  for (const button of document.querySelectorAll("#context-window-list [data-window]")) {
+    button.addEventListener("click", () => setContextWindow(button.dataset.window));
+  }
+  $("compact-at-input").addEventListener("change", () => {
+    state.compactAt = Number($("compact-at-input").value || 0) || null;
+    if (state.compactAt) localStorage.setItem("local-agent-compact-at", String(state.compactAt));
+    refreshContextUsage();
+  });
+  $("compact-now").addEventListener("click", compactNow);
+  $("google-save-client").addEventListener("click", saveGoogleClient);
+  $("google-signin").addEventListener("click", startGoogleSignIn);
+  $("google-disconnect").addEventListener("click", disconnectGoogle);
+  $("imap-save").addEventListener("click", saveImapAccount);
+  $("imap-disconnect").addEventListener("click", disconnectImapAccount);
+  $("settings-check-connection").addEventListener("click", refreshStatus);
+  $("settings-theme-toggle").addEventListener("click", () => $("theme-toggle").click());
+  $("settings-update-check").addEventListener("click", () => checkForUpdate({ open: true }));
+  $("settings-provider-select").addEventListener("change", () => {
+    $("provider-select").value = $("settings-provider-select").value;
+    syncProvider(false);
+    refreshStatus();
+  });
+  $("settings-comfy-url").addEventListener("change", () => {
+    if ($("comfy-url")) $("comfy-url").value = $("settings-comfy-url").value;
+  });
   $("task-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const tags = $("task-tags")
@@ -1205,9 +1292,243 @@ function bindEvents() {
   });
 }
 
+function formatTokenCount(value) {
+  const number = Number(value || 0);
+  if (number >= 1000) {
+    const scaled = number / 1000;
+    return `${scaled.toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  return String(Math.round(number));
+}
+
+function setContextWindow(key) {
+  state.contextWindowKey = key || "auto";
+  localStorage.setItem("local-agent-context-window", state.contextWindowKey);
+  const windowSize = selectedContextWindow();
+  if (!state.compactAt) {
+    $("compact-at-input").value = String(Math.round(windowSize * 0.85));
+  }
+  for (const button of document.querySelectorAll("#context-window-list [data-window]")) {
+    button.classList.toggle("is-active", button.dataset.window === state.contextWindowKey);
+  }
+  refreshContextUsage();
+}
+
+function renderContextUsage(usage) {
+  if (!usage) return;
+  state.contextUsage = usage;
+  const windowSize = usage.window || selectedContextWindow();
+  $("context-use-label").textContent = usage.label || `about ${formatTokenCount(usage.used)} of ${formatTokenCount(windowSize)}`;
+  const usedPct = Math.max(0, Math.min(100, ((usage.used || 0) / windowSize) * 100));
+  $("context-meter-fill").style.width = `${usedPct}%`;
+  const tickPct = Math.max(0, Math.min(100, ((usage.compact_at_tokens || selectedCompactAt()) / windowSize) * 100));
+  $("context-meter-tick").style.left = `${tickPct}%`;
+  const rows = [
+    ["system", usage.system_prompt],
+    ["tools", usage.tools],
+    ["conversation", usage.conversation],
+    ["tools-results", usage.tool_results],
+    ["free", usage.free],
+  ];
+  for (const [key, value] of rows) {
+    const bar = $(`ctx-${key}`);
+    const label = $(`ctx-${key}-val`);
+    if (bar) bar.style.width = `${Math.max(2, Math.min(100, ((value || 0) / windowSize) * 100))}%`;
+    if (label) label.textContent = formatTokenCount(value || 0);
+  }
+  const threshold = usage.compact_at_tokens || selectedCompactAt();
+  const pct = usage.compact_pct || Math.round((threshold / windowSize) * 100);
+  $("context-status-line").textContent = `Compacts automatically near ${formatTokenCount(threshold)} (${pct}%).`;
+  if (!$("compact-at-input").value) $("compact-at-input").value = String(threshold);
+}
+
+async function refreshContextUsage() {
+  try {
+    const payload = await api("/api/context/usage", {
+      method: "POST",
+      body: JSON.stringify({
+        history: state.history,
+        prompt: $("prompt-input").value || "",
+        context_window: selectedContextWindow(),
+        compact_at_tokens: selectedCompactAt(),
+      }),
+    });
+    renderContextUsage(payload.context_usage);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function appendCompactPill(event) {
+  const root = conversationRoot();
+  const pill = document.createElement("div");
+  pill.className = "compact-pill";
+  pill.textContent = `Compacted earlier context: ${formatTokenCount(event.before_tokens)} → ${formatTokenCount(event.after_tokens)} tokens`;
+  root.appendChild(pill);
+  scrollConversation();
+}
+
+async function compactNow() {
+  $("compact-now").disabled = true;
+  try {
+    const payload = await api("/api/context/compact", {
+      method: "POST",
+      body: JSON.stringify({
+        history: state.history,
+        prompt: $("prompt-input").value || "",
+        context_window: selectedContextWindow(),
+        compact_at_tokens: selectedCompactAt(),
+        provider: $("provider-select").value,
+        model: $("model-select").value || undefined,
+      }),
+    });
+    if (payload.history) state.history = payload.history;
+    if (payload.summary) appendCompactPill(payload);
+    renderContextUsage(payload.context_usage);
+  } catch (error) {
+    $("context-status-line").textContent = error.message;
+  } finally {
+    $("compact-now").disabled = false;
+  }
+}
+
+function renderEmailStatus(email, google) {
+  const gmail = google || (email && email.google) || {};
+  const gmailConnected = Boolean(gmail.connected);
+  if ($("google-status-pill")) {
+    $("google-status-pill").className = badgeClass(gmailConnected ? "ok" : "muted");
+    $("google-status-pill").textContent = gmailConnected ? gmail.email || "Gmail connected" : "Not connected";
+  }
+  if ($("google-status-text")) {
+    $("google-status-text").textContent = gmail.message || (gmailConnected ? "Gmail is connected." : "Gmail is not connected.");
+  }
+  if ($("google-client-id") && gmail.client_id && !$("google-client-id").value) {
+    $("google-client-id").value = gmail.client_id;
+  }
+  const imapConnected = Boolean(email && email.configured && email.backend === "imap");
+  if ($("imap-status-pill")) {
+    $("imap-status-pill").className = badgeClass(imapConnected ? "ok" : "muted");
+    $("imap-status-pill").textContent = imapConnected ? email.user || "IMAP connected" : "Not connected";
+  }
+  if ($("imap-status-text")) {
+    $("imap-status-text").textContent = imapConnected
+      ? email.message || "IMAP is connected."
+      : (email && email.message) || "IMAP is not connected.";
+  }
+}
+
+async function refreshEmailSettings() {
+  try {
+    const google = await api("/api/auth/google/status");
+    const email = await api("/api/email/status");
+    renderEmailStatus(email, google);
+  } catch (error) {
+    if ($("google-status-text")) $("google-status-text").textContent = error.message;
+  }
+}
+
+async function saveGoogleClient() {
+  await api("/api/auth/google/client", {
+    method: "POST",
+    body: JSON.stringify({
+      client_id: $("google-client-id").value.trim(),
+      client_secret: $("google-client-secret").value.trim() || null,
+    }),
+  });
+  await refreshEmailSettings();
+}
+
+async function startGoogleSignIn() {
+  try {
+    if ($("google-client-id").value.trim()) await saveGoogleClient();
+    const payload = await api("/api/auth/google/start", {
+      method: "POST",
+      body: JSON.stringify({
+        client_id: $("google-client-id").value.trim() || undefined,
+        client_secret: $("google-client-secret").value.trim() || undefined,
+        open_browser: false,
+      }),
+    });
+    $("google-status-text").textContent = "Finish Google sign-in in your browser, then return here.";
+    if (payload.auth_url) window.open(payload.auth_url, "_blank", "noopener");
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      await refreshEmailSettings();
+      const status = await api("/api/auth/google/status");
+      if (status.connected || Date.now() - started > 120000) clearInterval(timer);
+    }, 2000);
+  } catch (error) {
+    $("google-status-text").textContent = error.message;
+  }
+}
+
+async function disconnectGoogle() {
+  await api("/api/auth/google/disconnect", { method: "POST", body: "{}" });
+  await refreshEmailSettings();
+}
+
+async function saveImapAccount() {
+  try {
+    await api("/api/email/imap", {
+      method: "POST",
+      body: JSON.stringify({
+        user: $("imap-user").value.trim(),
+        password: $("imap-password").value,
+        host: $("imap-host").value.trim() || null,
+        port: Number($("imap-port").value || 993),
+        ssl: true,
+      }),
+    });
+    $("imap-password").value = "";
+    await refreshEmailSettings();
+  } catch (error) {
+    $("imap-status-text").textContent = error.message;
+  }
+}
+
+async function disconnectImapAccount() {
+  await api("/api/email/imap/disconnect", { method: "POST", body: "{}" });
+  await refreshEmailSettings();
+}
+
+async function installOllamaModel(tag, button) {
+  if (!tag) return;
+  const previous = button.textContent;
+  button.disabled = true;
+  button.textContent = "Installing…";
+  try {
+    const payload = await api("/api/hardware/pull", {
+      method: "POST",
+      body: JSON.stringify({ model: tag }),
+    });
+    if (!payload.ok) throw new Error(payload.error || "Install failed");
+    button.textContent = "Installed";
+    await refreshHardware();
+    await refreshStatus();
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = previous;
+    $("hardware-summary").textContent = error.message;
+  }
+}
+
+function refreshConnectionSettings() {
+  if ($("settings-provider-select")) $("settings-provider-select").value = $("provider-select").value;
+  if ($("settings-workspace") && state.status) $("settings-workspace").value = state.status.workspace || "";
+  if ($("settings-base-url") && state.status) $("settings-base-url").value = state.status.base_url || "";
+  if ($("settings-comfy-url") && $("comfy-url")) $("settings-comfy-url").value = $("comfy-url").value;
+  if ($("settings-update-status") && state.update) {
+    $("settings-update-status").textContent = state.update.update_available
+      ? `Version ${state.update.latest_version} is available.`
+      : "You are on the latest version.";
+  }
+}
+
 async function boot() {
   setTheme(localStorage.getItem("local-agent-theme") || "dark");
   bindEvents();
+  setContextWindow(state.contextWindowKey);
+  if (state.compactAt) $("compact-at-input").value = String(state.compactAt);
   await refreshStatus();
   await refreshWorkspace();
   checkForUpdate();

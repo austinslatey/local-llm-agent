@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>Local LLM Agent</h1>
-          <p class="brand-sub">MCP tools · local models · images · evals</p>
+          <p class="brand-sub">Local chat · live email · images</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -40,7 +40,7 @@
         <button id="refresh-status" class="btn btn-ghost" type="button">Check Connection</button>
         <button id="update-button" class="btn btn-ghost update-button" type="button">
           Update
-          <span id="app-version" class="version-label">v0.1.5</span>
+          <span id="app-version" class="version-label">v0.1.6</span>
           <span id="update-badge" class="update-dot" hidden></span>
         </button>
         <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle color theme">
@@ -57,7 +57,7 @@
         </div>
         <p id="update-status" class="lede">Checking GitHub Releases…</p>
         <dl class="meta-list">
-          <div><dt>Current</dt><dd id="update-current">v0.1.5</dd></div>
+          <div><dt>Current</dt><dd id="update-current">v0.1.6</dd></div>
           <div><dt>Latest</dt><dd id="update-latest">—</dd></div>
         </dl>
         <pre id="update-notes" class="report update-notes">Release notes appear here.</pre>
@@ -70,12 +70,10 @@
     </div>
 
     <nav class="tabs" aria-label="Primary views">
-      <button class="tab is-active" data-tab="studio" type="button">Agent Studio</button>
-      <button class="tab" data-tab="workspace" type="button">Workspace &amp; Tasks</button>
-      <button class="tab" data-tab="traces" type="button">Traces</button>
-      <button class="tab" data-tab="evals" type="button">Evals Dashboard</button>
-      <button class="tab" data-tab="hardware" type="button">Hardware &amp; Models</button>
+      <button class="tab is-active" data-tab="studio" type="button">Chat</button>
       <button class="tab" data-tab="images" type="button">Image Studio</button>
+      <button class="tab" data-tab="workspace" type="button">Workspace</button>
+      <button class="tab" data-tab="settings" type="button">Settings</button>
     </nav>
 
     <main>
@@ -100,12 +98,8 @@
               <input id="dry-run-toggle" type="checkbox" />
               <span>Dry-run mutating tools</span>
             </label>
-            <label class="toggle">
-              <input id="mock-toggle" type="checkbox" checked />
-              <span>Mock mode</span>
-            </label>
           </div>
-          <p class="lede">Mock mode uses a scripted demo model for workspace tasks. Uncheck it to talk to Ollama or LM Studio.</p>
+          <p class="lede">Chat runs live against your local model. Connect Gmail or IMAP in Settings if you want inbox help.</p>
           <div class="action-row">
             <button id="clear-chat" class="btn btn-ghost" type="button">New Chat</button>
           </div>
@@ -122,16 +116,54 @@
         </aside>
         <section class="panel studio-feed">
           <div class="panel-head">
-            <h2>Agent Studio</h2>
-            <span id="run-indicator" class="badge badge-muted">Ready</span>
+            <h2>Chat</h2>
+            <div class="chat-head-actions">
+              <button id="context-button" class="btn btn-ghost context-button" type="button">Context</button>
+              <span id="run-indicator" class="badge badge-muted">Ready</span>
+            </div>
+          </div>
+          <div id="context-popover" class="context-popover" hidden>
+            <div class="context-use-head">
+              <span>CONTEXT USE</span>
+              <strong id="context-use-label">about 0 of 8K</strong>
+            </div>
+            <div class="context-meter" aria-hidden="true">
+              <div id="context-meter-fill" class="context-meter-fill"></div>
+              <div id="context-meter-tick" class="context-meter-tick"></div>
+            </div>
+            <ul class="context-breakdown" id="context-breakdown">
+              <li><span>System prompt</span><span class="bar"><i id="ctx-system"></i></span><em id="ctx-system-val">0</em></li>
+              <li><span>Tools</span><span class="bar"><i id="ctx-tools"></i></span><em id="ctx-tools-val">0</em></li>
+              <li><span>Conversation</span><span class="bar"><i id="ctx-conversation"></i></span><em id="ctx-conversation-val">0</em></li>
+              <li><span>Tool results</span><span class="bar"><i id="ctx-tools-results"></i></span><em id="ctx-tools-results-val">0</em></li>
+              <li><span>Free</span><span class="bar"><i id="ctx-free"></i></span><em id="ctx-free-val">0</em></li>
+            </ul>
+            <p id="context-status-line" class="lede">Compacts automatically near 7.0K (85%).</p>
+            <label class="stack compact-at-field">
+              <span>Compact before (tokens)</span>
+              <input id="compact-at-input" type="number" min="512" step="128" />
+            </label>
+            <button id="compact-now" class="btn btn-secondary" type="button">Compact now</button>
+            <p class="context-window-label">CONTEXT WINDOW</p>
+            <div id="context-window-list" class="context-window-list" role="listbox" aria-label="Context window">
+              <button type="button" data-window="auto" class="is-active">Auto · 8K</button>
+              <button type="button" data-window="4096">4K</button>
+              <button type="button" data-window="8192">8K</button>
+              <button type="button" data-window="16384">16K</button>
+              <button type="button" data-window="32768">32K</button>
+              <button type="button" data-window="65536">64K</button>
+              <button type="button" data-window="131072">128K</button>
+              <button type="button" data-window="262144">256K · max</button>
+            </div>
+            <p class="lede">Reloads the model context size on the next chat.</p>
           </div>
           <div id="conversation" class="conversation">
             <div class="empty-state chat-empty">
-              <p>Ask anything about your workspace. I can triage the inbox, manage tasks, and search notes.</p>
+              <p>Ask about your live inbox, tasks, or workspace. Connect Gmail in Settings if email is not linked yet.</p>
               <div class="preset-row" id="chat-suggestions">
-                <button class="chip" data-preset="triage" type="button">Triage Inbox &amp; Write Daily Brief</button>
-                <button class="chip" data-preset="tasks" type="button">List High-Priority Tasks</button>
-                <button class="chip" data-preset="search" type="button">Search Project Docs</button>
+                <button class="chip" data-preset="unread" type="button">Summarize my unread emails</button>
+                <button class="chip" data-preset="reply" type="button">What needs a reply today?</button>
+                <button class="chip" data-preset="tasks" type="button">List my open tasks</button>
               </div>
             </div>
           </div>
@@ -183,7 +215,67 @@
         </section>
       </section>
 
-      <section id="view-traces" class="view">
+      <section id="view-settings" class="view">
+        <aside class="settings-nav panel">
+          <h2>Settings</h2>
+          <button class="settings-link is-active" data-settings="email" type="button">Email &amp; Accounts</button>
+          <button class="settings-link" data-settings="hardware" type="button">Hardware &amp; Models</button>
+          <button class="settings-link" data-settings="traces" type="button">Traces &amp; Evals</button>
+          <button class="settings-link" data-settings="connections" type="button">Connections &amp; Updates</button>
+        </aside>
+        <div class="settings-body">
+          <div id="settings-email" class="settings-pane is-active">
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Sign in with Google</h2>
+                  <p class="lede">Connect Gmail with OAuth so Chat can read your live inbox.</p>
+                </div>
+                <span id="google-status-pill" class="badge badge-muted">Not connected</span>
+              </div>
+              <ol class="setup-steps">
+                <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Google Cloud Console Credentials</a> and create a Desktop OAuth client.</li>
+                <li>Enable the Gmail API for that project, then paste the Client ID below.</li>
+                <li>Click Sign in with Google and approve Gmail read access in your browser.</li>
+              </ol>
+              <label class="stack">
+                <span>Google OAuth Client ID</span>
+                <input id="google-client-id" type="text" spellcheck="false" placeholder="123.apps.googleusercontent.com" />
+              </label>
+              <label class="stack">
+                <span>Client Secret (optional)</span>
+                <input id="google-client-secret" type="password" spellcheck="false" placeholder="Only if your Desktop client requires it" />
+              </label>
+              <div class="action-row">
+                <button id="google-save-client" class="btn btn-ghost" type="button">Save Client ID</button>
+                <button id="google-signin" class="btn btn-primary" type="button">Sign in with Google</button>
+                <button id="google-disconnect" class="btn btn-ghost" type="button">Disconnect Gmail</button>
+              </div>
+              <p id="google-status-text" class="lede">Gmail is not connected.</p>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Other Email (IMAP)</h2>
+                  <p class="lede">Use an app password for Outlook, Yahoo, iCloud, or Gmail IMAP.</p>
+                </div>
+                <span id="imap-status-pill" class="badge badge-muted">Not connected</span>
+              </div>
+              <div class="imap-grid">
+                <label class="stack"><span>Email</span><input id="imap-user" type="email" placeholder="you@example.com" /></label>
+                <label class="stack"><span>Password / app password</span><input id="imap-password" type="password" /></label>
+                <label class="stack"><span>IMAP host</span><input id="imap-host" type="text" placeholder="imap.gmail.com" /></label>
+                <label class="stack"><span>Port</span><input id="imap-port" type="number" value="993" /></label>
+              </div>
+              <div class="action-row">
+                <button id="imap-save" class="btn btn-primary" type="button">Connect IMAP</button>
+                <button id="imap-disconnect" class="btn btn-ghost" type="button">Disconnect IMAP</button>
+              </div>
+              <p id="imap-status-text" class="lede">IMAP is not connected.</p>
+            </section>
+          </div>
+
+          <div id="settings-traces" class="settings-pane">
         <section class="panel">
           <div class="panel-head">
             <h2>Recent traces</h2>
@@ -212,9 +304,8 @@
           </div>
           <ol id="trace-timeline" class="timeline"></ol>
         </section>
-      </section>
 
-      <section id="view-evals" class="view">
+      <section id="view-evals" class="settings-nested">
         <section class="panel eval-controls">
           <div class="panel-head">
             <h2>Eval harness</h2>
@@ -291,7 +382,10 @@
         </section>
       </section>
 
-      <section id="view-hardware" class="view">
+          </div>
+
+          <div id="settings-hardware" class="settings-pane">
+      <section id="view-hardware" class="settings-nested">
         <section class="panel">
           <div class="panel-head">
             <div>
@@ -359,6 +453,43 @@
             <div class="empty-state">Recommendations appear after hardware detection.</div>
           </div>
         </section>
+      </section>
+          </div>
+
+          <div id="settings-connections" class="settings-pane">
+            <section class="panel">
+              <div class="panel-head">
+                <h2>Connections &amp; Updates</h2>
+                <button id="settings-check-connection" class="btn btn-ghost" type="button">Check Connection</button>
+              </div>
+              <label class="stack">
+                <span>Provider</span>
+                <select id="settings-provider-select">
+                  <option value="ollama">Ollama</option>
+                  <option value="lmstudio">LM Studio</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </label>
+              <label class="stack">
+                <span>Base URL</span>
+                <input id="settings-base-url" type="url" placeholder="http://localhost:11434/v1" />
+              </label>
+              <label class="stack">
+                <span>Workspace</span>
+                <input id="settings-workspace" type="text" readonly />
+              </label>
+              <label class="stack">
+                <span>ComfyUI URL</span>
+                <input id="settings-comfy-url" type="url" value="http://127.0.0.1:8188" />
+              </label>
+              <div class="action-row">
+                <button id="settings-theme-toggle" class="btn btn-ghost" type="button">Toggle theme</button>
+                <button id="settings-update-check" class="btn btn-secondary" type="button">Check for updates</button>
+              </div>
+              <p id="settings-update-status" class="lede">Software Update status appears here.</p>
+            </section>
+          </div>
+        </div>
       </section>
 
       <section id="view-images" class="view">
