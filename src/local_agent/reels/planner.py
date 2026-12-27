@@ -176,9 +176,14 @@ def plan_matches_script(plan: ReelPlan, script: str, *, hook_override: str | Non
     planned_texts = [segment.text.strip() for segment in plan.segments if segment.text.strip()]
     if not planned_texts:
         return False
-    original_words = spoken_words(" ".join(sentences if not hook_override else [hook_override, *sentences]))
+    hook_already_in_script = bool(
+        hook_override and sentences and sentences[0].strip().lower() == hook_override.strip().lower()
+    )
+    original_words = spoken_words(
+        " ".join(sentences if not hook_override or hook_already_in_script else [hook_override, *sentences])
+    )
     planned_words = spoken_words(" ".join(planned_texts))
-    if hook_override:
+    if hook_override and not hook_already_in_script:
         override_words = spoken_words(hook_override)
         script_words = spoken_words(script)
         if planned_words[: len(override_words)] != override_words:
@@ -245,7 +250,8 @@ def _llm_complete(settings: Settings, request: ReelRequest) -> str | None:
         "You plan short vertical TikTok/Reels videos. Return ONLY JSON with keys "
         "hook_text (string) and segments (array). Each segment has text, visual_prompt, "
         "and duration_sec. Copy the user's script wording exactly, including hyphens and "
-        "punctuation. Use the first sentence as the hook unless a hook override is given. "
+        "punctuation. Use the Hook field as the opening beat when it is provided. "
+        "Keep Body sentences as their own beats and keep the CTA as the closing beat. "
         "Each remaining sentence must stay its own complete beat. Never drop words, never "
         "rewrite the script, and never glue the end of one sentence onto the next. "
         f"Segment durations must fill exactly {request.duration_seconds} seconds in proportion "
@@ -260,6 +266,9 @@ def _llm_complete(settings: Settings, request: ReelRequest) -> str | None:
                 "role": "user",
                 "content": (
                     f"Duration: {request.duration_seconds}s\n"
+                    f"Hook: {request.hook or request.hook_override or ''}\n"
+                    f"Body: {request.body or ''}\n"
+                    f"CTA: {request.cta or ''}\n"
                     f"Hook override: {request.hook_override or ''}\n"
                     f"Script:\n{request.script}"
                 ),
@@ -349,6 +358,13 @@ def _hook_text(request: ReelRequest, sentences: list[str]) -> str:
 
 
 def _body_units(request: ReelRequest, sentences: list[str], hook: str) -> list[str]:
+    if request.body or request.cta:
+        units: list[str] = []
+        if request.body:
+            units.extend(split_script_sentences(request.body))
+        if request.cta:
+            units.extend(split_script_sentences(request.cta))
+        return units
     if request.hook_override:
         remaining = list(sentences)
         if remaining and remaining[0].strip().lower() == hook.strip().lower():

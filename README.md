@@ -214,8 +214,8 @@ The screenshots show an update from `v0.1.2` to `v0.1.3`.
 ### Cut a new Windows `.exe` release
 
 ```bash
-git tag v0.1.8
-git push origin v0.1.8
+git tag v0.1.9
+git push origin v0.1.9
 ```
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
@@ -257,7 +257,7 @@ If ComfyUI is offline, Image Studio shows: start ComfyUI on `http://127.0.0.1:81
 
 ### Reels Generator
 
-Open **Reels Generator**, paste a script, set the duration slider (15–45 seconds, default 30), and click **Generate Reel**. The pipeline plans a 2–3 second hook plus fast visual beats, synthesizes a voiceover, builds 1080×1920 frames, mixes a music bed, burns captions, and writes `<workspace>/reels/<job_id>/reel.mp4`.
+Open **Reels Generator**, fill in **Hook**, **Body**, and **CTA**, set the duration slider (15–45 seconds, default 30), and click **Generate Reel**. The pipeline keeps the hook as the opening beat, splits the body into sentence beats, closes on the CTA, synthesizes a voiceover, builds 1080×1920 frames, mixes a music bed, burns captions, and writes `<workspace>/reels/<job_id>/reel.mp4`.
 
 Local setup:
 
