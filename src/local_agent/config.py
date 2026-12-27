@@ -133,6 +133,10 @@ class Settings:
     def evals_dir(self) -> Path:
         return self.runs_dir / "evals"
 
+    @property
+    def images_dir(self) -> Path:
+        return self.runs_dir / "images"
+
 
 def _normalize_base_url(url: str) -> str:
     cleaned = url.strip().rstrip("/")
