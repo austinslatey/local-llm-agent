@@ -249,7 +249,8 @@ COMFYUI_BASE_URL=http://127.0.0.1:8188
 You can also paste a different ComfyUI URL in the Image Studio bar and click **Refresh Models**. The studio reads installed checkpoints, UNET/diffusion models, LoRAs, samplers, and schedulers from ComfyUI. No extra Python packages are required.
 
 - **Create Image** — prompt, optional negative prompt, quality (`Draft` / `Standard` / `High`), aspect (`1:1`, `3:4`, `4:3`, `16:9`), batch size, and one or more LoRAs with model/CLIP strengths.
-- **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`.
+- **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`. Source images are scaled and center-cropped to the selected aspect before latent encoding.
+- **Companion CLIP / VAE** — diffusion models auto-pair family-matched text encoders and VAEs (Z-Image → `qwen_3_4b` + `lumina2` + `ae.safetensors`, Flux → `clip_l` + `t5xxl` + `ae.safetensors`, Qwen Image → `qwen_2.5_vl` + `qwen_image`). Image Studio shows the chosen companions and lets you override them. A missing encoder or VAE returns a clear install hint instead of a KSampler shape error.
 - **Enhance** — asks the currently selected Ollama or LM Studio model to expand a short idea into a fuller image prompt.
 - Results are saved under `runs/images/` with a JSON sidecar for prompt, model, LoRAs, seed, and denoise.
 
