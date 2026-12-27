@@ -32,6 +32,8 @@ _CLAUSE_PATTERNS = (
 
 def plan_reel(request: ReelRequest, settings: Settings | None = None) -> ReelPlan:
     """Build a timed plan, preferring a local LLM and falling back to heuristics."""
+    if _llm_disabled(request):
+        return plan_reel_heuristic(request)
     llm_plan = _plan_with_llm(request, settings) if settings is not None else None
     if llm_plan is not None:
         return llm_plan
@@ -254,11 +256,13 @@ def _llm_complete(settings: Settings, request: ReelRequest) -> str | None:
         "Keep Body sentences as their own beats and keep the CTA as the closing beat. "
         "Each remaining sentence must stay its own complete beat. Never drop words, never "
         "rewrite the script, and never glue the end of one sentence onto the next. "
+        "Keep every spoken sentence 100% intact. Expand only the visual_prompt fields into rich "
+        "ComfyUI scene descriptions with subject, setting, lighting, camera, and 9:16 composition. "
         f"Segment durations must fill exactly {request.duration_seconds} seconds in proportion "
         f"to spoken word count. Tone: {request.tone}. Visual prompts should describe a 9:16 cinematic shot."
     )
     body = {
-        "model": settings.model,
+        "model": _selected_llm_model(request, settings),
         "temperature": 0.2,
         "messages": [
             {"role": "system", "content": instruction},
@@ -475,6 +479,17 @@ def _normalize_durations(values: list[float], total: float) -> list[float]:
     drift = round(total - sum(scaled), 3)
     scaled[-1] = round(scaled[-1] + drift, 3)
     return scaled
+
+
+def _llm_disabled(request: ReelRequest) -> bool:
+    return (request.llm_model or "auto").strip().lower() in {"off", "none", "disabled"}
+
+
+def _selected_llm_model(request: ReelRequest, settings: Settings) -> str:
+    chosen = (request.llm_model or "auto").strip()
+    if chosen and chosen.lower() not in {"auto", "off", "none", "disabled"}:
+        return chosen
+    return request.model or settings.model
 
 
 def _visual_prompt(text: str, tone: str, is_hook: bool) -> str:

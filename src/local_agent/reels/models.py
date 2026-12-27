@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -43,6 +43,7 @@ class ReelRequest(BaseModel):
     visual_engine: VisualEngineName = "auto"
     hook_override: str | None = None
     comfyui_model: str | None = None
+    llm_model: str = "auto"
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
@@ -59,6 +60,12 @@ class ReelRequest(BaseModel):
             return None
         cleaned = value.strip()
         return cleaned or None
+
+    @field_validator("llm_model")
+    @classmethod
+    def _normalize_llm_model(cls, value: str) -> str:
+        cleaned = (value or "auto").strip()
+        return cleaned or "auto"
 
     @model_validator(mode="after")
     def _assemble_script_from_sections(self) -> ReelRequest:
@@ -132,6 +139,8 @@ class ReelCapabilities(BaseModel):
     tts_engines: list[EngineInfo]
     visual_engines: list[EngineInfo]
     llm_available: bool
+    llm_models: list[str] = Field(default_factory=list)
     voices: list[VoiceInfo] = Field(default_factory=list)
     ffmpeg_hint: str | None = None
     tts_note: str | None = None
+    comfyui: dict[str, Any] | None = None

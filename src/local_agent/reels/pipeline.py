@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from local_agent.comfyui import probe_comfyui, scan_comfy_assets
 from local_agent.config import Settings
 from local_agent.llm import probe_server
 from local_agent.reels.models import ReelCapabilities, ReelJobStatus, ReelPlan, ReelRequest
@@ -121,19 +122,42 @@ class ReelJobManager:
         tts_engines, voices, tts_note = tts_capabilities()
         ffmpeg_path = find_ffmpeg()
         llm_available = False
+        llm_models: list[str] = []
         try:
-            llm_available = bool(probe_server(self.settings).get("ok"))
+            probe = probe_server(self.settings)
+            llm_available = bool(probe.get("ok"))
+            llm_models = [str(name) for name in (probe.get("models") or []) if name]
         except Exception:  # noqa: BLE001 - capabilities still render if the LLM probe fails
             llm_available = False
+            llm_models = []
+        catalog: dict[str, Any] = {}
+        try:
+            catalog = scan_comfy_assets()
+        except Exception:  # noqa: BLE001 - disk scan still helps if live probe fails
+            try:
+                catalog = probe_comfyui()
+            except Exception:  # noqa: BLE001
+                catalog = {}
         return ReelCapabilities(
             ffmpeg_available=bool(ffmpeg_path),
             ffmpeg_path=ffmpeg_path,
             tts_engines=tts_engines,
             visual_engines=visual_capabilities(),
             llm_available=llm_available,
+            llm_models=llm_models,
             voices=voices,
             ffmpeg_hint=None if ffmpeg_path else FFMPEG_MISSING,
             tts_note=tts_note,
+            comfyui={
+                "connected": bool(catalog.get("connected")),
+                "checkpoints": catalog.get("checkpoints") or [],
+                "diffusion_models": catalog.get("diffusion_models") or [],
+                "loras": catalog.get("loras") or [],
+                "vaes": catalog.get("vaes") or [],
+                "controlnets": catalog.get("controlnets") or [],
+                "upscalers": catalog.get("upscalers") or [],
+                "text_encoders": catalog.get("text_encoders") or catalog.get("clips") or [],
+            },
         )
 
     def plan(self, request: ReelRequest) -> ReelPlan:
@@ -299,13 +323,17 @@ class ReelJobManager:
 
 
 def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
-    if not any([request.provider, request.model, request.base_url]):
+    llm_model = (request.llm_model or "auto").strip()
+    selected_model = request.model
+    if llm_model and llm_model.lower() not in {"auto", "off", "none", "disabled"}:
+        selected_model = llm_model
+    if not any([request.provider, selected_model, request.base_url]):
         return settings
     from local_agent.config import load_settings
 
     return load_settings(
         provider=request.provider or settings.provider,
-        model=request.model or settings.model,
+        model=selected_model or settings.model,
         base_url=request.base_url or settings.base_url,
         workspace=settings.workspace,
         max_steps=settings.max_steps,
