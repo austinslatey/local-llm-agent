@@ -48,6 +48,10 @@ class PullModelRequest(BaseModel):
     model: str = Field(..., min_length=1)
 
 
+class PiperVoiceInstallRequest(BaseModel):
+    voice_id: str = Field(..., min_length=1)
+
+
 class TaskCreateRequest(BaseModel):
     title: str = Field(..., min_length=1)
     priority: str = "medium"
