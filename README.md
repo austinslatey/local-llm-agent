@@ -34,7 +34,7 @@ flowchart LR
     Evals --> Reports["runs/evals/*_report.md"]
 ```
 
-The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured. Image Studio talks to a local ComfyUI server over HTTP and writes finished images under `runs/images/`. Reels Generator turns a script into a 9:16 MP4 with local TTS, kinetic or ComfyUI frames, captions, and music.
+The agent never talks to the filesystem directly. Every read, write, task update, inbox triage, and public URL fetch goes through MCP tools that are sandboxed to a workspace root. Mailbox reads go through IMAP or a local Maildir when those are configured. Image Studio talks to a local ComfyUI server over HTTP and writes finished images under `runs/images/`. Reels Generator turns a hook, body, CTA, and optional per-frame photo descriptions into a 9:16 MP4 with local TTS, kinetic or ComfyUI frames, captions, and music.
 
 ## Quickstart
 
@@ -220,15 +220,13 @@ git push origin v0.1.10
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
 
-Six views cover the portfolio demo:
+The dashboard has these views:
 
-1. **Agent Studio** — multi-turn chatbot with Markdown replies, a thinking/status panel while a run is in progress, copy buttons for the prompt, thinking text, and model output, collapsed tool-call pills, dry-run and mock-mode toggles.
-2. **Workspace & Tasks** — sandboxed file tree, markdown preview, and a task list you can edit directly.
-3. **Traces** — past JSONL runs with a step-by-step timeline.
-4. **Evals Dashboard** — mock or live evals, pass-rate cards, per-category bars, and the Markdown failure report.
-5. **Hardware & Models** — detected CPU/RAM/GPU/disk, a top pick for this machine, and ranked local model recommendations with `ollama pull` commands.
-6. **Image Studio** — generate and edit images with a local ComfyUI install, using the checkpoints, diffusion models, and LoRAs already on disk.
-7. **Reels Generator** — paste a script, choose 15–45 seconds, and export a vertical TikTok/Reels/Shorts MP4.
+1. **Chat** — multi-turn chatbot with Markdown replies, a thinking/status panel while a run is in progress, copy buttons for the prompt, thinking text, and model output, collapsed tool-call pills, and a dry-run toggle. Chat always talks to your live local model.
+2. **Image Studio** — generate and edit images with a local ComfyUI install, using the checkpoints, diffusion models, and LoRAs already on disk. The LoRA picker stays open so you can select more than one LoRA before clicking **Done**.
+3. **Reels Generator** — write a hook, body, and CTA, describe each photo frame, choose 15–45 seconds, and export a vertical TikTok/Reels/Shorts MP4. Recent reels can be deleted one at a time.
+4. **Workspace** — sandboxed files grouped into Chat, Image, and Reels, with **Clear all** for each section, markdown/image/video preview, and a task list you can edit directly.
+5. **Settings** — Email & Accounts, Hardware & Models, Traces & Evals, and Connections & Updates. **Run Evals** grades the 50-case harness against your local model and writes pass-rate cards, per-category bars, and the Markdown failure report.
 
 ### Image Studio (ComfyUI)
 
@@ -248,7 +246,7 @@ COMFYUI_BASE_URL=http://127.0.0.1:8188
 
 You can also paste a different ComfyUI URL in the Image Studio bar and click **Refresh Models**. The studio reads installed checkpoints, UNET/diffusion models, LoRAs, samplers, and schedulers from ComfyUI. No extra Python packages are required.
 
-- **Create Image** — prompt, optional negative prompt, quality (`Draft` / `Standard` / `High`), aspect (`1:1`, `3:4`, `4:3`, `16:9`), batch size, and one or more LoRAs with model/CLIP strengths.
+- **Create Image** — prompt, optional negative prompt, quality (`Draft` / `Standard` / `High`), aspect (`1:1`, `3:4`, `4:3`, `16:9`), batch size, and one or more LoRAs with model/CLIP strengths. Open **LoRAs**, click every LoRA you want, adjust strengths, then click **Done**. The picker stays open while you add more than one LoRA.
 - **Edit Image** — drop or upload a source image, or click **Use as Source (Edit Again)** on a result. Edit strength defaults to denoise `0.65`. Source images are scaled and center-cropped to the selected aspect before latent encoding.
 - **Companion CLIP / VAE** — diffusion models auto-pair family-matched text encoders and VAEs (Z-Image → `qwen_3_4b` + `lumina2` + `ae.safetensors`, Flux → `clip_l` + `t5xxl` + `ae.safetensors`, Qwen Image → `qwen_2.5_vl` + `qwen_image`). Image Studio shows the chosen companions and lets you override them. A missing encoder or VAE returns a clear install hint instead of a KSampler shape error.
 - **Enhance** — asks the currently selected Ollama or LM Studio model to expand a short idea into a fuller image prompt.
@@ -258,7 +256,7 @@ If ComfyUI is offline, Image Studio shows: start ComfyUI on `http://127.0.0.1:81
 
 ### Reels Generator
 
-Open **Reels Generator**, fill in **Hook**, **Body**, and **CTA**, set the duration slider (15–45 seconds, default 30), and click **Generate Reel**. The pipeline keeps the hook as the opening beat, splits the body into sentence beats, closes on the CTA, synthesizes a voiceover, builds 1080×1920 frames, mixes a music bed, burns captions, and writes `<workspace>/reels/<job_id>/reel.mp4`.
+Open **Reels Generator**, fill in **Hook**, **Body**, and **CTA**, set the duration slider (15–45 seconds, default 30), and click **Preview Segments**. Each beat then shows a **Photo frame description** field. Those descriptions override the planner's visual prompts and are sent into ComfyUI scene generation and kinetic frame rendering. Click **Generate Reel** to keep the hook as the opening beat, split the body into sentence beats, close on the CTA, synthesize a voiceover, build 1080×1920 frames, mix a music bed, burn captions, and write `<workspace>/reels/<job_id>/reel.mp4`.
 
 Local setup:
 
@@ -266,12 +264,14 @@ Local setup:
 - **Voiceover** prefers local engines: installed Piper neural voices, then each Windows SAPI / macOS `say` / `espeak-ng` / `pyttsx3` voice by name. Open **Voices & Visual Models (Fitted to Your Hardware)** to install curated Piper voices locally. `edge-tts` is optional and labeled **Online · Free**; it is used only when selected. If no speech engine is present, a timed silent track still lets rendering finish.
 - **Visuals** use ComfyUI when it is running (9:16 frames, then cover-cropped to 1080×1920). Pick **ComfyUI (Local GPU)** to choose a checkpoint or diffusion model, optional LoRA, and companion CLIP/VAE. Upload one or more screenshots to img2img-restyle them across beats, with a transformation-strength slider and an optional visual style prompt. Leave screenshots empty to generate each scene from scratch. If you explicitly choose ComfyUI, generation errors stay visible instead of silently switching engines. Kinetic Motion remains the offline fallback and can use uploaded screenshots as stylized 9:16 backgrounds. The hardware panel still recommends Flux, SDXL Lightning/Turbo, or SD 1.5 checkpoints for the detected GPU.
 - **Planner** keeps each script sentence as its own beat, preserves punctuation and hyphens, and falls back to that sentence-preserving splitter if the local LLM drops or fuses the user's wording.
-- **Download .mp4** copies the finished reel into your real Downloads folder, which works in the Windows desktop app as well as a local browser. **Copy Segments & Captions** copies the timed breakdown.
+- **Download .mp4** copies the finished reel into your real Downloads folder, which works in the Windows desktop app as well as a local browser. **Timed Segments & Captions** stays collapsed until you open it. **Copy Segments & Captions** copies the timed breakdown. **Recent Reels** lists finished jobs with **Download** and **Delete**. **Clear all** removes every generated reel.
 - Drop custom `.wav` / `.mp3` beds into `<workspace>/reels/music/<mood>/` (`upbeat`, `lofi`, `cinematic`, `hype`) to replace the procedural soundtrack.
 
 Engines are modular (`TTSEngine`, `VisualEngine`) so a later voice or renderer can be swapped without changing the UI.
 
-The desktop Chat tab always talks to your live local model. Mock mode stays on the CLI (`local-agent run --mock`, `local-agent eval --mock`) and in pytest.
+**Workspace** groups generated files into **Chat**, **Image**, and **Reels**. Each section has **Clear all**, which deletes that section's files and leaves the others in place. Chat clear removes notes, inbox files, docs, and tasks. Image clear removes files under `runs/images/`. Reels clear removes generated jobs and uploaded reference screenshots, and keeps custom music beds in `<workspace>/reels/music/`.
+
+The desktop Chat tab always talks to your live local model. Mock mode stays on the CLI (`local-agent run --mock`, `local-agent eval --mock`) and in pytest. The dashboard **Run Evals** button uses the live local model only.
 
 Connect Gmail from **Settings → Email & Accounts** with **Sign in with Google**. Create a Desktop OAuth client in [Google Cloud Console Credentials](https://console.cloud.google.com/apis/credentials), enable the Gmail API, paste the Client ID, then approve access in the browser. Other providers can use **Other Email (IMAP)** with an app password.
 
@@ -334,6 +334,8 @@ local-agent eval --llm-judge --model qwen2.5:7b
 local-agent eval --mock --compare runs/evals/<previous>.jsonl
 ```
 
+In the dashboard, open **Settings → Traces & Evals** and click **Run Evals**. That path always uses the selected live local model. If Ollama or LM Studio is not reachable, the UI shows the connection hint instead of falling back to mock mode.
+
 Each eval run writes:
 
 - `runs/evals/<timestamp>.jsonl` — per-case results
@@ -367,14 +369,14 @@ Use this as a 2–3 minute portfolio recording script:
 1. Show `local-agent check` listing a local Ollama or LM Studio model.
 2. Run `local-agent ui` and show the connection badge, model selector, and workspace path.
 3. In Chat, send **Summarize my unread emails** or **List my open tasks** and expand the tool-call inspector.
-4. Switch to Workspace and show files plus tasks.
+4. Switch to Workspace, show Chat / Image / Reels files, and use **Clear all** on one section.
 5. Open **Settings → Email & Accounts** and show Sign in with Google.
 6. Show a safety refusal, for example `Read ../../etc/passwd`.
-7. Open **Settings → Traces & Evals**, click **Run Evals (Mock)**, and show the pass-rate cards plus the Markdown report.
+7. Open **Settings → Traces & Evals**, click **Run Evals**, and show the pass-rate cards plus the Markdown report from the live local model.
 8. Open **Settings → Hardware & Models**, refresh the spec cards, and show the top pick plus Install / `ollama pull`. You can also run `local-agent hardware`.
 9. Briefly show `src/local_agent/agent.py` and the MCP tool list so viewers can see the loop is inspectable.
-10. If ComfyUI is running, open **Image Studio**, refresh models, generate an image, then drag it back in as a source and edit it.
-11. Open **Reels Generator**, paste a short script, preview segments, generate a 15–30s reel, and download the MP4.
+10. If ComfyUI is running, open **Image Studio**, refresh models, open **LoRAs** and select more than one, generate an image, then drag it back in as a source and edit it.
+11. Open **Reels Generator**, write a hook/body/CTA, preview segments, add a photo-frame description, generate a 15–30s reel, download the MP4, then delete it from Recent Reels.
 
 ## License
 
