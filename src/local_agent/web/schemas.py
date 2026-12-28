@@ -61,13 +61,17 @@ class TaskCreateRequest(BaseModel):
 
 
 class EvalRunRequest(BaseModel):
-    mock: bool = True
+    mock: bool = False
     tag: str | None = None
     limit: int | None = None
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
     llm_judge: bool = False
+
+
+class WorkspaceClearRequest(BaseModel):
+    section: str = Field(..., min_length=1)
 
 
 class ComfyLoraSpec(BaseModel):

@@ -657,40 +657,34 @@ async function applyUpdate() {
   }
 }
 
-function groupFiles(files) {
-  const groups = { inbox: [], notes: [], docs: [], other: [] };
-  for (const item of files || []) {
-    if (item.type !== "file") continue;
-    if (item.path.startsWith("inbox/")) groups.inbox.push(item);
-    else if (item.path.startsWith("notes/")) groups.notes.push(item);
-    else if (item.path.startsWith("docs/")) groups.docs.push(item);
-    else groups.other.push(item);
+function fillFileTree(tree, items, onOpen, emptyLabel) {
+  if (!tree) return;
+  tree.innerHTML = "";
+  if (!items.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty-state";
+    empty.textContent = emptyLabel;
+    tree.appendChild(empty);
+    return;
   }
-  return groups;
+  for (const item of items) {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = item.path || item.filename || item.job_id || "file";
+    button.dataset.path = item.path || "";
+    if (state.selectedFile === (item.path || item.filename)) button.classList.add("is-active");
+    button.addEventListener("click", () => onOpen(item));
+    row.appendChild(button);
+    tree.appendChild(row);
+  }
 }
 
-function renderFileTree(files) {
-  const tree = $("file-tree");
-  tree.innerHTML = "";
-  const groups = groupFiles(files);
-  for (const [label, items] of Object.entries(groups)) {
-    if (!items.length) continue;
-    const heading = document.createElement("li");
-    heading.className = "dir";
-    heading.textContent = label;
-    tree.appendChild(heading);
-    for (const item of items) {
-      const row = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = item.path;
-      button.dataset.path = item.path;
-      if (state.selectedFile === item.path) button.classList.add("is-active");
-      button.addEventListener("click", () => openFile(item.path));
-      row.appendChild(button);
-      tree.appendChild(row);
-    }
-  }
+function renderFileTree(files, sections) {
+  const chatItems = (sections && sections.chat) || (files || []).filter((item) => item.type === "file" && !(item.path || "").startsWith("reels/"));
+  fillFileTree($("file-tree"), chatItems, (item) => openFile(item.path), "No chat files.");
+  fillFileTree($("image-file-tree"), (sections && sections.image) || [], (item) => openImageFile(item), "No generated images.");
+  fillFileTree($("reels-file-tree"), (sections && sections.reels) || [], (item) => openReelFile(item), "No generated reels.");
 }
 
 async function openFile(path) {
@@ -705,10 +699,47 @@ async function openFile(path) {
     } else {
       body.innerHTML = `<pre>${escapeHtml(payload.content || "")}</pre>`;
     }
-    renderFileTree((await api("/api/workspace")).files);
+    const workspace = await api("/api/workspace");
+    renderFileTree(workspace.files, workspace.sections);
   } catch (error) {
     $("preview-body").textContent = error.message;
   }
+}
+
+function openImageFile(item) {
+  state.selectedFile = item.path || item.filename;
+  $("preview-path").textContent = item.filename || item.path || "image";
+  const body = $("preview-body");
+  body.classList.remove("empty-state");
+  body.innerHTML = `<img class="workspace-preview-media" src="${escapeHtml(item.url || "")}" alt="${escapeHtml(item.filename || "Generated image")}" />`;
+}
+
+function openReelFile(item) {
+  state.selectedFile = item.path;
+  $("preview-path").textContent = item.path || item.job_id || "reel";
+  const body = $("preview-body");
+  body.classList.remove("empty-state");
+  if (item.url) {
+    body.innerHTML = `<video class="workspace-preview-media" src="${escapeHtml(item.url)}" controls playsinline></video>`;
+  } else {
+    body.textContent = `Reel ${item.job_id || ""} is ${item.status || "unavailable"}.`;
+  }
+}
+
+async function clearWorkspaceSection(section, label) {
+  if (!window.confirm(`Clear all ${label} workspace files? This cannot be undone.`)) return;
+  const payload = await api("/api/workspace/clear", {
+    method: "POST",
+    body: JSON.stringify({ section }),
+  });
+  state.selectedFile = null;
+  $("preview-path").textContent = "Select a file";
+  $("preview-body").className = "preview-body empty-state";
+  $("preview-body").textContent = "Chat notes, generated images, and reels appear here.";
+  renderFileTree(payload.files || [], payload.sections || {});
+  renderTasks(payload.tasks || []);
+  if (section === "reels") document.dispatchEvent(new Event("studio:reels"));
+  if (section === "image") document.dispatchEvent(new Event("studio:images"));
 }
 
 function renderTasks(tasks) {
@@ -746,7 +777,7 @@ function renderTasks(tasks) {
 
 async function refreshWorkspace() {
   const payload = await api("/api/workspace");
-  renderFileTree(payload.files || []);
+  renderFileTree(payload.files || [], payload.sections || {});
   renderTasks(payload.tasks || []);
 }
 
@@ -923,22 +954,21 @@ async function refreshEvals() {
   }
 }
 
-async function runEvals(mock) {
-  $("eval-mock").disabled = true;
-  $("eval-live").disabled = true;
+async function runEvals() {
+  $("eval-run").disabled = true;
   $("stat-pass-rate").textContent = "…";
   $("stat-passed").textContent = "…";
   $("stat-failed").textContent = "…";
   $("stat-total").textContent = "…";
   $("tag-bars").innerHTML = "";
   $("eval-table").querySelector("tbody").innerHTML = "";
-  $("eval-report").textContent = mock ? "Running mock evals…" : "Running live evals…";
+  $("eval-report").textContent = "Running evals against the local model…";
   try {
     const limitValue = $("eval-limit").value;
     const payload = await api("/api/evals/run", {
       method: "POST",
       body: JSON.stringify({
-        mock,
+        mock: false,
         tag: $("eval-tag").value || null,
         limit: limitValue ? Number(limitValue) : null,
         provider: $("provider-select").value,
@@ -950,8 +980,7 @@ async function runEvals(mock) {
   } catch (error) {
     $("eval-report").textContent = error.message;
   } finally {
-    $("eval-mock").disabled = false;
-    $("eval-live").disabled = false;
+    $("eval-run").disabled = false;
   }
 }
 
@@ -1226,6 +1255,9 @@ function bindEvents() {
     tab.addEventListener("click", () => switchTab(tab.dataset.tab));
   }
   $("refresh-workspace").addEventListener("click", refreshWorkspace);
+  $("clear-chat-files").addEventListener("click", () => clearWorkspaceSection("chat", "Chat"));
+  $("clear-image-files").addEventListener("click", () => clearWorkspaceSection("image", "Image"));
+  $("clear-reels-files").addEventListener("click", () => clearWorkspaceSection("reels", "Reels"));
   $("refresh-traces").addEventListener("click", refreshTraces);
   $("refresh-evals").addEventListener("click", refreshEvals);
   $("refresh-hardware").addEventListener("click", refreshHardware);
@@ -1237,8 +1269,7 @@ function bindEvents() {
   $("use-top-pick").addEventListener("click", () => {
     selectStudioModel($("use-top-pick").dataset.tag);
   });
-  $("eval-mock").addEventListener("click", () => runEvals(true));
-  $("eval-live").addEventListener("click", () => runEvals(false));
+  $("eval-run").addEventListener("click", () => runEvals());
   $("eval-filter").addEventListener("input", renderEvalCases);
   for (const button of document.querySelectorAll(".settings-link")) {
     button.addEventListener("click", () => showSettingsPane(button.dataset.settings));

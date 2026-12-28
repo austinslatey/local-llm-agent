@@ -63,6 +63,7 @@ class ReelRequest(BaseModel):
     reference_ids: list[str] = Field(default_factory=list)
     reference_images: list[ReelReferenceImage] = Field(default_factory=list)
     llm_model: str = "auto"
+    frame_descriptions: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
     base_url: str | None = None
@@ -85,6 +86,11 @@ class ReelRequest(BaseModel):
     def _normalize_llm_model(cls, value: str) -> str:
         cleaned = (value or "auto").strip()
         return cleaned or "auto"
+
+    @field_validator("frame_descriptions")
+    @classmethod
+    def _clean_frame_descriptions(cls, value: list[str]) -> list[str]:
+        return [(item or "").strip() for item in (value or [])]
 
     @model_validator(mode="after")
     def _assemble_script_from_sections(self) -> ReelRequest:

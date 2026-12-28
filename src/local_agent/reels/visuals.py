@@ -300,7 +300,8 @@ def render_kinetic_frame(
         _paint_gradient(image, bg, accent)
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay, "RGBA")
-    seed = (segment.index + 1) * 37
+    prompt_seed = sum(ord(char) for char in (segment.visual_prompt or "")[:48])
+    seed = (segment.index + 1) * 37 + prompt_seed
     for i in range(7):
         cx = 140 + ((seed * (i + 3)) % 800)
         cy = 220 + ((seed * (i + 5)) % 1400)

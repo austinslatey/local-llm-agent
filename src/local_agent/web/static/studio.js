@@ -244,7 +244,11 @@ function renderLoraPopover() {
     button.type = "button";
     button.className = "chip";
     button.textContent = name;
-    button.addEventListener("click", () => addLora(name));
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      addLora(name);
+    });
     available.appendChild(button);
   }
   active.innerHTML = "";
@@ -671,6 +675,18 @@ function bindImageStudio() {
     renderLoraPopover();
   });
   $("image-lora-search").addEventListener("input", renderLoraPopover);
+  if ($("image-lora-popover")) {
+    $("image-lora-popover").addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+  }
+  if ($("image-lora-done")) {
+    $("image-lora-done").addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      $("image-lora-popover").hidden = true;
+    });
+  }
   $("image-model-button").addEventListener("click", () => {
     const open = $("image-model-menu").hidden;
     closePopovers("image-model-menu");
@@ -699,9 +715,21 @@ function bindImageStudio() {
   $("image-enhance").addEventListener("click", enhanceImagePrompt);
   $("image-composer").addEventListener("submit", generateImage);
   document.addEventListener("click", (event) => {
-    if (!event.target.closest(".image-composer") && !event.target.closest(".image-model-picker")) {
-      closePopovers();
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    const insideComposer = path.some(
+      (node) =>
+        node instanceof Element &&
+        (node.classList.contains("image-composer") ||
+          node.classList.contains("image-model-picker") ||
+          node.classList.contains("image-lora-popover") ||
+          node.classList.contains("image-advanced-popover") ||
+          node.classList.contains("image-model-menu")),
+    );
+    if (insideComposer) return;
+    if (event.target instanceof Element && (event.target.closest(".image-composer") || event.target.closest(".image-model-picker"))) {
+      return;
     }
+    closePopovers();
   });
   document.addEventListener("studio:images", () => {
     refreshComfyStatus();

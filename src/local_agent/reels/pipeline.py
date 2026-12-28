@@ -243,6 +243,25 @@ class ReelJobManager:
             self._jobs.pop(job_id, None)
         return existed
 
+    def clear_all(self) -> int:
+        """Delete every generated reel job and uploaded reference screenshot."""
+        removed = 0
+        if self.root.is_dir():
+            for path in list(self.root.iterdir()):
+                if path.name == "music":
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                    removed += 1
+                elif path.is_file():
+                    path.unlink(missing_ok=True)
+                    removed += 1
+        references = self.root / "references"
+        references.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._jobs.clear()
+        return removed
+
     def video_path(self, job_id: str) -> Path | None:
         path = self.job_dir(job_id) / "reel.mp4"
         return path if path.is_file() else None

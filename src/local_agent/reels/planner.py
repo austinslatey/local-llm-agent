@@ -33,11 +33,26 @@ _CLAUSE_PATTERNS = (
 def plan_reel(request: ReelRequest, settings: Settings | None = None) -> ReelPlan:
     """Build a timed plan, preferring a local LLM and falling back to heuristics."""
     if _llm_disabled(request):
-        return plan_reel_heuristic(request)
-    llm_plan = _plan_with_llm(request, settings) if settings is not None else None
-    if llm_plan is not None:
-        return llm_plan
-    return plan_reel_heuristic(request)
+        plan = plan_reel_heuristic(request)
+    else:
+        llm_plan = _plan_with_llm(request, settings) if settings is not None else None
+        plan = llm_plan if llm_plan is not None else plan_reel_heuristic(request)
+    return apply_frame_descriptions(plan, request.frame_descriptions)
+
+
+def apply_frame_descriptions(plan: ReelPlan, descriptions: list[str] | None) -> ReelPlan:
+    """Override each beat's visual prompt with the user's photo-frame description."""
+    cleaned = [(item or "").strip() for item in (descriptions or [])]
+    if not any(cleaned):
+        return plan
+    segments: list[ReelSegment] = []
+    for segment in plan.segments:
+        description = cleaned[segment.index] if segment.index < len(cleaned) else ""
+        if description:
+            segments.append(segment.model_copy(update={"visual_prompt": description}))
+        else:
+            segments.append(segment)
+    return plan.model_copy(update={"segments": segments})
 
 
 def plan_reel_heuristic(request: ReelRequest) -> ReelPlan:

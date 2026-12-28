@@ -108,6 +108,7 @@ from local_agent.web.schemas import (
     ReelReferenceUploadRequest,
     RunRequest,
     TaskCreateRequest,
+    WorkspaceClearRequest,
 )
 
 STATIC_DIR = bundled_static_dir()
@@ -452,11 +453,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/workspace")
     def workspace_index() -> dict[str, Any]:
         root = ensure_workspace(app.state.settings.workspace)
+        files = _list_workspace_tree(root)
+        images = list_saved_images(app.state.settings.images_dir)
+        reels = [item.model_dump() for item in app.state.reels.history(limit=200)]
         return {
             "ok": True,
             "workspace": str(root),
-            "files": _list_workspace_tree(root),
+            "files": files,
             "tasks": list_tasks(root).get("tasks") or [],
+            "sections": _workspace_sections(files, images, reels),
+        }
+
+    @app.post("/api/workspace/clear")
+    def workspace_clear(payload: WorkspaceClearRequest) -> dict[str, Any]:
+        section = (payload.section or "").strip().lower()
+        if section not in {"chat", "image", "reels"}:
+            raise HTTPException(status_code=400, detail="Section must be chat, image, or reels.")
+        root = ensure_workspace(app.state.settings.workspace)
+        if section == "chat":
+            removed = _clear_chat_workspace(root)
+        elif section == "image":
+            removed = _clear_generated_images(app.state.settings.images_dir)
+        else:
+            removed = app.state.reels.clear_all()
+        files = _list_workspace_tree(root)
+        images = list_saved_images(app.state.settings.images_dir)
+        reels = [item.model_dump() for item in app.state.reels.history(limit=200)]
+        return {
+            "ok": True,
+            "section": section,
+            "removed": removed,
+            "files": files,
+            "tasks": list_tasks(root).get("tasks") or [],
+            "sections": _workspace_sections(files, images, reels),
         }
 
     @app.get("/api/workspace/file")
@@ -549,13 +578,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        result = await run_evals(
-            current,
-            mock=payload.mock,
-            limit=payload.limit,
-            tag=payload.tag,
-            llm_judge_enabled=payload.llm_judge,
-        )
+        if not payload.mock:
+            probe = probe_server(current)
+            if not probe.get("ok"):
+                detail = probe.get("hint") or probe.get("error") or "No local model is running."
+                raise HTTPException(status_code=503, detail=str(detail))
+        try:
+            result = await run_evals(
+                current,
+                mock=payload.mock,
+                limit=payload.limit,
+                tag=payload.tag,
+                llm_judge_enabled=payload.llm_judge,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - surface live eval failures to the UI
+            raise HTTPException(status_code=502, detail=f"Eval run failed: {exc}") from exc
         eval_id = Path(result["jsonl_path"]).stem
         report = Path(result["report_path"]).read_text(encoding="utf-8")
         return {
@@ -1170,6 +1209,80 @@ def _serialize_run(
 def _unique_trace_path(traces_dir: Path) -> Path:
     traces_dir.mkdir(parents=True, exist_ok=True)
     return traces_dir / f"run_{timestamp_slug()}_{uuid.uuid4().hex[:8]}.jsonl"
+
+
+def _workspace_sections(
+    files: list[dict[str, Any]],
+    images: list[dict[str, Any]],
+    reels: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    chat_files = [
+        item
+        for item in files
+        if item.get("type") == "file" and not str(item.get("path") or "").startswith("reels/")
+    ]
+    image_files = [
+        {
+            "path": item.get("filename") or item.get("id"),
+            "type": "image",
+            "url": item.get("url"),
+            "filename": item.get("filename"),
+        }
+        for item in images
+        if not str(item.get("filename") or "").startswith("source_")
+    ]
+    reel_files = [
+        {
+            "path": f"reels/{item.get('job_id')}/reel.mp4",
+            "type": "reel",
+            "job_id": item.get("job_id"),
+            "url": item.get("video_url"),
+            "status": item.get("status"),
+            "duration_seconds": item.get("duration_seconds"),
+            "created_at": item.get("created_at"),
+        }
+        for item in reels
+        if item.get("job_id")
+    ]
+    return {"chat": chat_files, "image": image_files, "reels": reel_files}
+
+
+def _clear_chat_workspace(root: Path) -> int:
+    removed = 0
+    root_resolved = root.resolve()
+    for path in sorted(root_resolved.rglob("*"), reverse=True):
+        try:
+            relative = path.resolve().relative_to(root_resolved)
+        except ValueError:
+            continue
+        if relative.parts and relative.parts[0] == "reels":
+            continue
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed += 1
+        elif path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                continue
+    ensure_workspace(root_resolved)
+    tasks_md = root_resolved / "TASKS.md"
+    if tasks_md.is_file():
+        tasks_md.unlink(missing_ok=True)
+    return removed
+
+
+def _clear_generated_images(images_dir: Path) -> int:
+    removed = 0
+    if not images_dir.is_dir():
+        return 0
+    for path in images_dir.iterdir():
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
 
 
 def _list_workspace_tree(root: Path) -> list[dict[str, Any]]:
