@@ -366,19 +366,26 @@ class ReelJobManager:
                 self._jobs.setdefault(status.job_id, status)
 
 
-def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
-    llm_model = (request.llm_model or "auto").strip()
-    selected_model = request.model
-    if llm_model and llm_model.lower() not in {"auto", "off", "none", "disabled"}:
-        selected_model = llm_model
-    if not any([request.provider, selected_model, request.base_url]):
+def settings_for_reel_llm(
+    settings: Settings,
+    *,
+    llm_model: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> Settings:
+    chosen = (llm_model or "auto").strip()
+    selected_model = model
+    if chosen and chosen.lower() not in {"auto", "off", "none", "disabled"}:
+        selected_model = chosen
+    if not any([provider, selected_model, base_url]):
         return settings
     from local_agent.config import load_settings
 
     return load_settings(
-        provider=request.provider or settings.provider,
+        provider=provider or settings.provider,
         model=selected_model or settings.model,
-        base_url=request.base_url or settings.base_url,
+        base_url=base_url or settings.base_url,
         workspace=settings.workspace,
         max_steps=settings.max_steps,
         mcp_config=settings.mcp_config,
@@ -388,6 +395,16 @@ def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
         live_mailbox=settings.live_mailbox,
         context_window=settings.context_window,
         compact_at_tokens=settings.compact_at_tokens,
+    )
+
+
+def _settings_for_request(settings: Settings, request: ReelRequest) -> Settings:
+    return settings_for_reel_llm(
+        settings,
+        llm_model=request.llm_model,
+        provider=request.provider,
+        model=request.model,
+        base_url=request.base_url,
     )
 
 

@@ -30,6 +30,7 @@
     savedPath: null,
     poll: null,
     generating: false,
+    writingFrames: false,
     references: [],
     frameDescriptions: [],
   };
@@ -118,6 +119,7 @@
       frame_descriptions: collectFrameDescriptions(),
       provider: $("provider-select") ? $("provider-select").value : null,
       model: $("model-select") && $("model-select").value ? $("model-select").value : null,
+      base_url: $("settings-base-url") && $("settings-base-url").value ? $("settings-base-url").value : null,
     };
   }
 
@@ -127,6 +129,67 @@
       state.frameDescriptions = fields.map((field) => field.value.trim());
     }
     return state.frameDescriptions.slice();
+  }
+
+  function collectPhotoFrames() {
+    const descriptions = collectFrameDescriptions();
+    const segments = (state.plan && state.plan.segments) || [];
+    return segments.map((segment, index) => ({
+      index: segment.index ?? index,
+      text: segment.text || "",
+      description: descriptions[index] || "",
+      start_sec: segment.start_sec,
+      end_sec: segment.end_sec,
+      visual_prompt: segment.visual_prompt || "",
+      motion: segment.motion || "",
+      transition: segment.transition || "",
+      is_hook: Boolean(segment.is_hook),
+      captions: (segment.caption_chunks || []).map((chunk) => chunk.text).join(" · "),
+    }));
+  }
+
+  function applyFrameDescriptions(descriptions) {
+    const fields = [...document.querySelectorAll("[data-frame-description]")];
+    fields.forEach((field, index) => {
+      const value = descriptions[index];
+      if (typeof value === "string" && value.trim()) field.value = value.trim();
+    });
+    state.frameDescriptions = collectFrameDescriptions();
+  }
+
+  function llmSelection() {
+    return {
+      llm_model: $("reels-llm-model") ? $("reels-llm-model").value || "auto" : "auto",
+      provider: $("provider-select") ? $("provider-select").value : null,
+      model: $("model-select") && $("model-select").value ? $("model-select").value : null,
+      base_url: $("settings-base-url") && $("settings-base-url").value ? $("settings-base-url").value : null,
+    };
+  }
+
+  function setFrameWriteBusy(busy) {
+    state.writingFrames = busy;
+    [
+      "reels-copy-frames",
+      "reels-generate-frames",
+      "reels-enhance-frames",
+      "reels-apply-frames",
+      "reels-refresh-frames",
+    ].forEach((id) => {
+      if ($(id)) $(id).disabled = busy;
+    });
+    document.querySelectorAll("[data-generate-frame], [data-enhance-frame]").forEach((button) => {
+      button.disabled = busy;
+    });
+  }
+
+  async function ensurePhotoFrames() {
+    if (state.plan && (state.plan.segments || []).length && document.querySelector("[data-frame-description]")) {
+      return collectPhotoFrames();
+    }
+    await previewPlan();
+    const frames = collectPhotoFrames();
+    if (!frames.length) throw new Error("Preview segments first so photo frames exist.");
+    return frames;
   }
 
   function pill(label, ok, note) {
@@ -532,8 +595,18 @@
           <span>Photo frame description</span>
           <textarea data-frame-description="${index}" rows="3" placeholder="Describe the 9:16 photo for this beat…">${escapeHtml(suggested)}</textarea>
         </label>
+        <div class="reels-frame-actions">
+          <button type="button" class="btn btn-secondary" data-generate-frame="${index}">Generate</button>
+          <button type="button" class="btn btn-ghost" data-enhance-frame="${index}">Enhance</button>
+        </div>
         <p class="lede">Planner visual: ${escapeHtml(segment.visual_prompt || "")}</p>`;
       root.appendChild(card);
+    });
+    root.querySelectorAll("[data-generate-frame]").forEach((button) => {
+      button.addEventListener("click", () => writeFrameTexts("generate", Number(button.dataset.generateFrame)));
+    });
+    root.querySelectorAll("[data-enhance-frame]").forEach((button) => {
+      button.addEventListener("click", () => writeFrameTexts("enhance", Number(button.dataset.enhanceFrame)));
     });
     state.frameDescriptions = collectFrameDescriptions();
   }
@@ -732,6 +805,89 @@
       $("reels-status-pill").textContent = payload.plan.planner_source === "local_llm" ? "LLM plan" : "Heuristic plan";
     } catch (error) {
       showError(error.message);
+      throw error;
+    }
+  }
+
+  async function copyAllPhotoFrames(button) {
+    showError("");
+    try {
+      const frames = await ensurePhotoFrames();
+      const payload = await api("/api/reels/frames/export", {
+        method: "POST",
+        body: JSON.stringify({
+          frames,
+          tone: $("reels-tone").value,
+          duration_seconds: Number($("reels-duration").value || 30),
+          visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
+          hook: sectionValue("reels-hook") || null,
+          body: sectionValue("reels-body") || null,
+          cta: sectionValue("reels-cta") || null,
+        }),
+      });
+      const copied = await copyText(payload.text, button);
+      if (!copied) throw new Error("Could not copy the photo frames.");
+      showNote("Copied every photo frame. Paste that into an AI, then paste the improved descriptions back here.");
+    } catch (error) {
+      showError(error.message);
+    }
+  }
+
+  async function writeFrameTexts(mode, frameIndex) {
+    if (state.writingFrames) return;
+    showError("");
+    showNote("");
+    setFrameWriteBusy(true);
+    try {
+      const frames = await ensurePhotoFrames();
+      const payload = await api("/api/reels/frames/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          frames,
+          mode,
+          purpose: $("reels-frame-purpose") ? $("reels-frame-purpose").value : "scene",
+          frame_index: Number.isInteger(frameIndex) ? frameIndex : null,
+          tone: $("reels-tone").value,
+          visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
+          ...llmSelection(),
+        }),
+      });
+      if (!payload.ok) {
+        throw new Error(payload.hint || payload.error || "No local LLM is running.");
+      }
+      const next = collectFrameDescriptions();
+      for (const item of payload.frames || []) {
+        if (typeof item.index === "number" && item.description) next[item.index] = item.description;
+      }
+      applyFrameDescriptions(next);
+      const count = (payload.frames || []).length;
+      showNote(
+        mode === "enhance"
+          ? `Enhanced ${count} photo frame${count === 1 ? "" : "s"} with the local LLM.`
+          : `Generated text for ${count} photo frame${count === 1 ? "" : "s"} with the local LLM.`,
+      );
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      setFrameWriteBusy(false);
+    }
+  }
+
+  async function applyPastedFrameText() {
+    showError("");
+    showNote("");
+    try {
+      const frames = await ensurePhotoFrames();
+      const text = $("reels-frame-paste") ? $("reels-frame-paste").value : "";
+      const payload = await api("/api/reels/frames/parse", {
+        method: "POST",
+        body: JSON.stringify({ text, frame_count: frames.length }),
+      });
+      applyFrameDescriptions(payload.descriptions || []);
+      const applied = (payload.descriptions || []).filter((item) => item && item.trim()).length;
+      showNote(`Applied pasted descriptions to ${applied} photo frame${applied === 1 ? "" : "s"}.`);
+    } catch (error) {
+      showError(error.message);
     }
   }
 
@@ -782,8 +938,20 @@
     $("reels-cta").value = SAMPLE.cta;
     updatePace();
   });
-  $("reels-preview-plan").addEventListener("click", previewPlan);
-  if ($("reels-refresh-frames")) $("reels-refresh-frames").addEventListener("click", previewPlan);
+  $("reels-preview-plan").addEventListener("click", () => previewPlan().catch(() => {}));
+  if ($("reels-refresh-frames")) $("reels-refresh-frames").addEventListener("click", () => previewPlan().catch(() => {}));
+  if ($("reels-copy-frames")) {
+    $("reels-copy-frames").addEventListener("click", (event) => copyAllPhotoFrames(event.currentTarget));
+  }
+  if ($("reels-generate-frames")) {
+    $("reels-generate-frames").addEventListener("click", () => writeFrameTexts("generate"));
+  }
+  if ($("reels-enhance-frames")) {
+    $("reels-enhance-frames").addEventListener("click", () => writeFrameTexts("enhance"));
+  }
+  if ($("reels-apply-frames")) {
+    $("reels-apply-frames").addEventListener("click", applyPastedFrameText);
+  }
   $("reels-generate").addEventListener("click", generate);
   if ($("reels-clear-history")) $("reels-clear-history").addEventListener("click", clearAllReels);
   if ($("reels-visual")) $("reels-visual").addEventListener("change", updateComfyPanel);
