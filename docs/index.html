@@ -22,6 +22,7 @@
       </a>
       <nav class="site-nav" aria-label="Page">
         <a href="#demo">Demo</a>
+        <a href="#tour">Tour</a>
         <a href="#features">Features</a>
         <a href="#quickstart">Quickstart</a>
         <a href="https://github.com/austinslatey/local-llm-agent">GitHub</a>
@@ -30,12 +31,13 @@
 
     <main id="top">
       <section class="hero">
-        <p class="eyebrow">Windows desktop · 100% local</p>
-        <h1>Local LLM Agent — Private Chat, Images, and Reels</h1>
+        <p class="eyebrow">Windows desktop · 100% local · source <span data-source-version>v0.1.12</span> · Windows release <span data-latest-version>v0.1.11</span></p>
+        <h1>Private chat, images, and reels on your machine</h1>
         <p class="lede">
           Run a private agent next to Ollama or LM Studio. Chat with live Gmail or IMAP, generate
-          and edit images in ComfyUI, export vertical reels, inspect every MCP tool call, and grade
-          the loop with a 50-case eval harness against your local model.
+          and edit images in ComfyUI, export vertical reels with per-frame photo descriptions,
+          inspect every MCP tool call, and grade the loop with a 50-case eval harness against your
+          local model.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary js-download" type="button">Download for Windows (.exe)</button>
@@ -46,15 +48,37 @@
           <li>Live email</li>
           <li>Image Studio</li>
           <li>Reels Generator</li>
-          <li>50-case eval harness</li>
+          <li>Workspace Clear all</li>
+          <li>Live 50-case evals</li>
           <li>100% local</li>
         </ul>
+        <dl class="stat-row">
+          <div>
+            <dt>Dashboard tabs</dt>
+            <dd>5</dd>
+          </div>
+          <div>
+            <dt>Eval cases</dt>
+            <dd>50</dd>
+          </div>
+          <div>
+            <dt>Reel length</dt>
+            <dd>15–45s</dd>
+          </div>
+          <div>
+            <dt>Windows release</dt>
+            <dd data-latest-version>v0.1.11</dd>
+          </div>
+        </dl>
       </section>
 
       <section id="demo" class="section">
         <div class="section-head">
-          <h2>UI dashboard demo</h2>
-          <p>A walkthrough of Chat, Workspace, Traces, and Evals. The current app also includes Image Studio and Reels Generator.</p>
+          <h2>Current dashboard walkthrough</h2>
+          <p>
+            Chat, Image Studio, Reels Generator, Workspace, and Settings as they ship in the current
+            app. The header Update button checks GitHub Releases for a newer Windows build.
+          </p>
         </div>
         <figure class="demo-frame">
           <video
@@ -63,7 +87,7 @@
             playsinline
             muted
             loop
-            poster="media/dashboard-demo.gif"
+            poster="media/ui-chat.png"
             preload="metadata"
           >
             <source src="media/dashboard-demo.mp4" type="video/mp4" />
@@ -73,10 +97,47 @@
             <a href="media/dashboard-demo.gif">animated GIF</a>.
           </video>
           <figcaption>
-            Inbox triage with tool-call cards, then workspace preview, trace timeline, and eval
-            pass-rate breakdown. Chat now runs against your live local model.
+            Live Chat with thinking and copy controls, Image Studio LoRA picker, Reels preview,
+            Workspace sections, and Settings → Traces &amp; Evals. Chat and Run Evals use your live
+            local model.
           </figcaption>
         </figure>
+      </section>
+
+      <section id="tour" class="section">
+        <div class="section-head">
+          <h2>Tour the current UI</h2>
+          <p>Screenshots from the running dashboard: Chat, Image Studio, Reels, Workspace, and Settings.</p>
+        </div>
+        <div class="tour" data-tour>
+          <div class="tour-tabs" role="tablist" aria-label="Dashboard screens">
+            <button class="tour-tab is-active" type="button" role="tab" aria-selected="true" data-tour-target="chat">Chat</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-tour-target="images">Image Studio</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-tour-target="reels">Reels</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-tour-target="workspace">Workspace</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-tour-target="settings">Settings</button>
+          </div>
+          <figure class="shot-frame is-active" data-tour-panel="chat">
+            <img src="media/ui-chat.png" alt="Chat tab with live local model, MCP tools, thinking panel, and copy buttons" width="1440" height="920" />
+            <figcaption>Chat talks to your live local model, lists discovered MCP tools, and keeps thinking plus copy controls on every reply.</figcaption>
+          </figure>
+          <figure class="shot-frame" data-tour-panel="images" hidden>
+            <img src="media/ui-image-loras.png" alt="Image Studio with the LoRA picker open for multi-select" width="1440" height="920" />
+            <figcaption>Image Studio reads ComfyUI models and keeps the LoRA picker open so you can select more than one LoRA before Done.</figcaption>
+          </figure>
+          <figure class="shot-frame" data-tour-panel="reels" hidden>
+            <img src="media/ui-reels-preview.png" alt="Reels Generator preview of a 15-second vertical MP4" width="1440" height="920" />
+            <figcaption>Reels Generator writes a 9:16 MP4 from a hook, body, and CTA, then lets you download the result.</figcaption>
+          </figure>
+          <figure class="shot-frame" data-tour-panel="workspace" hidden>
+            <img src="media/ui-workspace.png" alt="Workspace files grouped into Chat, Image, and Reels with Clear all buttons" width="1440" height="920" />
+            <figcaption>Workspace groups Chat, Image, and Reels files. Each section has its own Clear all control.</figcaption>
+          </figure>
+          <figure class="shot-frame" data-tour-panel="settings" hidden>
+            <img src="media/ui-settings-evals.png" alt="Settings Traces and Evals with live Run Evals and no mock toggle" width="1440" height="920" />
+            <figcaption>Settings → Traces &amp; Evals runs the 50-case harness against your live local model and writes a Markdown failure report.</figcaption>
+          </figure>
+        </div>
       </section>
 
       <section id="features" class="section">
@@ -84,57 +145,116 @@
           <h2>Built for local models, images, and short-form video</h2>
           <p>The desktop dashboard keeps chat, files, images, reels, and evals on your machine.</p>
         </div>
-        <div class="feature-grid">
-          <article class="card">
-            <h3>Local chat with live email</h3>
+
+        <article class="feature-split">
+          <div>
+            <p class="eyebrow">Chat</p>
+            <h3>Local chat with live email and MCP tools</h3>
             <p>
               Talk to Ollama, LM Studio, or a custom OpenAI-compatible server. Connect Gmail with
               Google sign-in or IMAP, then ask the agent to summarize unread mail, draft follow-ups,
-              and manage workspace tasks.
+              and manage workspace tasks. While a run is in progress, Chat shows thinking and the
+              current step. Copy prompt, thinking, or output when you need to debug. Tool calls stay
+              collapsed until you open them.
             </p>
-          </article>
-          <article class="card">
-            <h3>Image Studio with multi-LoRA</h3>
+            <ul class="feature-list">
+              <li>Context window from 4K to 256K, with automatic compaction</li>
+              <li>Dry-run toggle for mutating tools</li>
+              <li>Discovered MCP tools listed in the Chat sidebar</li>
+            </ul>
+          </div>
+          <img src="media/ui-chat-context.png" alt="Chat Context popover showing token use and 4K to 256K window options" width="1440" height="920" />
+        </article>
+
+        <article class="feature-split reverse">
+          <div>
+            <p class="eyebrow">Image Studio</p>
+            <h3>ComfyUI generate and edit, with multi-select LoRAs</h3>
             <p>
               Generate or edit images through a local ComfyUI install. Pick checkpoints or diffusion
               models, keep the LoRA picker open while you select more than one LoRA, and reuse any
-              result as the next source image.
+              result as the next source image. Companion CLIP and VAE files are paired automatically
+              for Z-Image, Flux, and Qwen Image, and you can override them. Enhance expands a short
+              idea with the currently selected local model.
             </p>
-          </article>
-          <article class="card">
-            <h3>Reels Generator</h3>
+            <ul class="feature-list">
+              <li>Quality, aspect, batch, seed, sampler, and custom workflow JSON</li>
+              <li>Launch ComfyUI from Image Studio or Settings</li>
+              <li>Results saved under the workspace with a JSON sidecar</li>
+            </ul>
+          </div>
+          <img src="media/ui-image-studio.png" alt="Image Studio create and edit screen with quality, aspect, and ComfyUI controls" width="1440" height="920" />
+        </article>
+
+        <article class="feature-split">
+          <div>
+            <p class="eyebrow">Reels Generator</p>
+            <h3>Hook, body, CTA, and a photo description for every frame</h3>
             <p>
               Write a hook, body, and CTA, preview timed beats, and describe each photo frame.
-              Export a 9:16 MP4 with voiceover, captions, music, and ComfyUI or kinetic visuals.
-              Delete individual reels or clear the whole reel history.
+              Those descriptions override the planner visuals and drive ComfyUI or kinetic frames.
+              Export a 15–45 second 9:16 MP4 with voiceover, captions, music, and optional
+              screenshot restyles. Timed Segments &amp; Captions stays collapsed until you open it.
+              Recent Reels can be downloaded or deleted one at a time, or cleared all at once.
             </p>
-          </article>
+            <ul class="feature-list">
+              <li>Kinetic Motion works offline; ComfyUI uses your local GPU models</li>
+              <li>Piper, system voices, or optional online Edge TTS</li>
+              <li>Download .mp4 into your real Downloads folder</li>
+            </ul>
+          </div>
+          <img src="media/ui-reels-frames.png" alt="Reels photo frame description fields for each timed beat" width="1440" height="1280" />
+        </article>
+
+        <div class="shot-grid">
+          <figure class="shot-frame">
+            <img src="media/ui-reels-captions.png" alt="Expanded Timed Segments and Captions panel next to photo frame descriptions" width="1440" height="1280" />
+            <figcaption>Timed Segments &amp; Captions expands on demand and can be copied in one click.</figcaption>
+          </figure>
+          <figure class="shot-frame">
+            <img src="media/ui-workspace-reel.png" alt="Workspace preview of a generated reel with Chat, Image, and Reels Clear all buttons" width="1440" height="920" />
+            <figcaption>Workspace previews notes, images, and reels. Clear all on one section leaves the others in place.</figcaption>
+          </figure>
+        </div>
+
+        <div class="feature-grid">
           <article class="card">
             <h3>Workspace cleanup by section</h3>
             <p>
               Chat notes, generated images, and finished reels are grouped in Workspace. Clear all
-              files for Chat, Image, or Reels without touching the other sections.
+              files for Chat, Image, or Reels without touching the other sections. Reels clear keeps
+              custom music beds in <code>reels/music/</code>.
             </p>
           </article>
           <article class="card">
-            <h3>Custom MCP Tool Server</h3>
+            <h3>Custom MCP tool server</h3>
             <p>
               Notes, tasks, inbox triage, mailbox reads, and public URL fetch stay sandboxed to a
-              workspace root. Extra stdio MCP servers can be attached from a JSON config.
+              workspace root. Extra stdio MCP servers can be attached from a JSON config. Path
+              traversal and private URL fetches are rejected.
             </p>
           </article>
           <article class="card">
             <h3>Live traces and production evals</h3>
             <p>
               Chat streams thinking and tool calls as they land. Settings → Traces &amp; Evals runs
-              the 50-case harness against your local model and writes a Markdown failure report.
+              the 50-case harness against your local model only. If Ollama or LM Studio is offline,
+              the UI shows the connection hint and does not fall back to mock mode.
             </p>
           </article>
           <article class="card">
             <h3>Hardware-aware model picks</h3>
             <p>
               The Hardware panel inspects CPU, RAM, GPU, and disk, then ranks local models and reel
-              voices that fit this machine, including <code>ollama pull</code> commands.
+              voices that fit this machine, including <code>ollama pull</code> commands and Install.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Email, ComfyUI, and connections</h3>
+            <p>
+              Settings covers Sign in with Google, IMAP, provider base URL, ComfyUI launcher and
+              model paths, theme, and update checks. Comfy Desktop installs and shared model folders
+              are auto-detected.
             </p>
           </article>
           <article class="card">
@@ -142,32 +262,68 @@
             <p>
               The packaged <code>LocalLLMAgent.exe</code> checks GitHub Releases, verifies the
               SHA-256 checksum, and can install a newer build from the in-app Update dialog.
+              Current source version: <span data-source-version>v0.1.12</span>. Latest Windows release:
+              <span data-latest-version>v0.1.11</span>.
             </p>
           </article>
+        </div>
+
+        <div class="shot-grid">
+          <figure class="shot-frame">
+            <img src="media/ui-settings-email.png" alt="Settings Email and Accounts with Sign in with Google and IMAP" width="1440" height="920" />
+            <figcaption>Connect Gmail with Google sign-in, or use IMAP with an app password.</figcaption>
+          </figure>
+          <figure class="shot-frame">
+            <img src="media/ui-settings-hardware.png" alt="Settings Hardware and Models with top pick and ollama pull commands" width="1440" height="920" />
+            <figcaption>Hardware &amp; Models ranks local LLMs for this machine and can install the top pick.</figcaption>
+          </figure>
+          <figure class="shot-frame">
+            <img src="media/ui-settings-connections.png" alt="Settings Connections and Updates with ComfyUI launcher and model paths" width="1440" height="920" />
+            <figcaption>Connections &amp; Updates holds provider URLs, ComfyUI launch, and software update checks.</figcaption>
+          </figure>
+          <figure class="shot-frame">
+            <img src="media/update-modal.png" alt="Software update dialog comparing current source version with the latest GitHub Release" width="1440" height="920" />
+            <figcaption>The Update dialog compares the running version with the latest GitHub Release and its notes.</figcaption>
+          </figure>
+          <figure class="shot-frame reel-still">
+            <img src="media/reel-frame.png" alt="A 9:16 kinetic reel frame with hook text and burned-in captions" width="1080" height="1920" />
+            <figcaption>Kinetic Motion renders 1080×1920 frames with captions when ComfyUI is offline.</figcaption>
+          </figure>
         </div>
       </section>
 
       <section id="quickstart" class="section">
         <div class="section-head">
           <h2>Quickstart</h2>
-          <p>Download the Windows build, or run the same dashboard from Python.</p>
+          <p>Download the Windows build, or run the same dashboard from Python 3.11+.</p>
         </div>
         <ol class="steps">
           <li>
-            <strong>Download</strong> <code>LocalLLMAgent.exe</code> from the latest GitHub Release.
+            <strong>Download</strong> <code>LocalLLMAgent.exe</code> from the latest GitHub Release
+            (<span data-latest-version>v0.1.11</span>). The current source tree is
+            <span data-source-version>v0.1.12</span>. Direct file:
+            <a href="https://github.com/austinslatey/local-llm-agent/releases/latest/download/LocalLLMAgent.exe">LocalLLMAgent.exe</a>.
           </li>
           <li>
             <strong>Launch</strong> the executable. On first run, Windows SmartScreen may ask you to
-            confirm an unsigned app.
+            confirm an unsigned app. Click More info → Run anyway.
           </li>
           <li>
             <strong>Connect a model</strong> with Ollama or LM Studio. Chat, Image Studio prompt
             enhance, Reels planning, and Run Evals all use that live local model.
           </li>
           <li>
+            <strong>Optional local tools:</strong> start ComfyUI for Image Studio and GPU reel
+            frames, and keep FFmpeg on PATH for MP4 export.
+          </li>
+          <li>
             <strong>From source:</strong>
-            <pre><code>pip install -e ".[desktop]"
+            <pre><code>git clone https://github.com/austinslatey/local-llm-agent.git
+cd local-llm-agent
+pip install -e ".[desktop]"
 local-agent desktop</code></pre>
+            The web dashboard is also available with <code>local-agent ui</code> at
+            <code>http://127.0.0.1:8765</code>.
           </li>
         </ol>
         <div class="hero-actions">
@@ -178,7 +334,7 @@ local-agent desktop</code></pre>
     </main>
 
     <footer class="site-footer">
-      <p>Local LLM Agent · MIT License</p>
+      <p>Local LLM Agent · MIT License · Source <span data-source-version>v0.1.12</span> · Latest Windows release <span data-latest-version>v0.1.11</span></p>
       <p>
         <a href="https://github.com/austinslatey/local-llm-agent">GitHub repository</a>
         ·

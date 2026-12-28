@@ -11,6 +11,8 @@ A portfolio-grade local agent that talks to **Ollama**, **LM Studio**, or any Op
 
 Full walkthrough video: [docs/media/dashboard-demo.mp4](docs/media/dashboard-demo.mp4)
 
+The landing page and demo media show the current dashboard tabs: Chat, Image Studio, Reels Generator, Workspace, and Settings.
+
 The design follows three pillars:
 
 1. **Effective agent architecture** — an inspectable tool-calling loop, not a black-box framework.
@@ -203,13 +205,13 @@ Until the `.exe` is signed with a code-signing certificate (like Azure Trusted S
 
 The packaged Windows `.exe` checks GitHub Releases for a newer build. When a newer release exists, the header **Update** button shows the current version and a teal update-available indicator dot.
 
-![Header Update button showing Update v0.1.2 with a teal update-available indicator dot](docs/media/update-badge.png)
+![Header Update button showing the current version with a teal update-available indicator dot](docs/media/update-badge.png)
 
 Click **Update** to open the **Software update** modal. It shows the current version, the latest GitHub Release, and the release notes. In the Windows `.exe`, **Install & Restart** downloads the new `LocalLLMAgent.exe`, verifies it against the published SHA-256 checksum, replaces the running binary, and relaunches the app. **Check again** re-queries GitHub Releases.
 
-The screenshots show an update from `v0.1.2` to `v0.1.3`.
+The screenshots show the current updater UI. Source on `main` is `v0.1.12`. The latest published Windows build is `v0.1.11` until the next GitHub Release is tagged.
 
-![Software update modal showing Current v0.1.2, Latest v0.1.3, release notes, Install and Restart, and Check again](docs/media/update-modal.png)
+![Software update modal showing the current version, latest GitHub Release, release notes, and Check again](docs/media/update-modal.png)
 
 ### Cut a new Windows `.exe` release
 
