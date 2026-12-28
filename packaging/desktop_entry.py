@@ -28,6 +28,14 @@ def main() -> None:
 
         run_mcp_server()
         return
+    if len(sys.argv) > 1 and sys.argv[1] in {"--version", "-V", "version"}:
+        _ensure_stdio()
+        from local_agent import __version__
+
+        # Windowed builds have no console, so always write a file CI can read.
+        Path("LocalLLMAgent-version.txt").write_text(f"{__version__}\n", encoding="utf-8")
+        print(__version__)
+        raise SystemExit(0)
     if len(sys.argv) > 1 and sys.argv[1] in {"--smoke-test", "smoke-test"}:
         _ensure_stdio(log_name="LocalLLMAgent-smoke-test.log")
         from local_agent.desktop import run_smoke_test

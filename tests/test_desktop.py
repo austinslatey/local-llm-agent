@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from local_agent import __version__
 from local_agent.config import load_settings
 from local_agent.desktop import (
     frozen_resource_root,
@@ -152,6 +155,22 @@ def test_smoke_test_ui_server_serves_health_and_status(
 ) -> None:
     settings = load_settings(workspace=sample_workspace, runs_dir=tmp_path / "runs")
     smoke_test_ui_server(settings, port=0)
+
+
+def test_desktop_entry_version_flag_reports_package_version(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "packaging" / "desktop_entry.py"), "--version"],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == __version__
+    assert (tmp_path / "LocalLLMAgent-version.txt").read_text(encoding="utf-8").strip() == __version__
 
 
 def test_landing_page_contains_smartscreen_modal_and_download_urls() -> None:

@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from local_agent import __version__
 from local_agent.config import load_settings
 from local_agent.updater import (
     CREATE_NEW_PROCESS_GROUP,
@@ -22,10 +23,14 @@ from local_agent.updater import (
     launch_windows_updater,
     parse_release_payload,
     parse_version,
+    release_tag_matches_package_version,
     render_windows_updater_script,
+    versions_equal,
     write_windows_updater_script,
 )
 from local_agent.web.app import create_app
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 RELEASE_PAYLOAD = {
     "tag_name": "v0.1.3",
@@ -55,6 +60,46 @@ def test_is_newer_version_compares_dotted_tags() -> None:
     assert is_newer_version("0.1.2", "v0.1.2") is False
     assert is_newer_version("0.1.1", "0.1.2") is False
     assert is_newer_version("0.2.0", "0.1.9") is True
+
+
+def test_release_tag_must_match_packaged_version() -> None:
+    assert versions_equal("v0.1.12", "0.1.12") is True
+    assert release_tag_matches_package_version("v0.1.12", "0.1.12") is True
+    # v0.1.11 was tagged while the packaged app still reported 0.1.10.
+    assert release_tag_matches_package_version("v0.1.11", "0.1.10") is False
+    assert is_newer_version("v0.1.11", "0.1.10") is True
+
+
+def test_source_version_strings_match_and_are_newer_than_v0_1_11() -> None:
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    html = (REPO_ROOT / "src" / "local_agent" / "web" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    app_js = (REPO_ROOT / "src" / "local_agent" / "web" / "static" / "app.js").read_text(
+        encoding="utf-8"
+    )
+    assert f'version = "{__version__}"' in pyproject
+    assert f"v{__version__}" in html
+    assert f'"v{__version__}"' in app_js
+    assert f'current_version: "{__version__}"' in app_js
+    assert is_newer_version(__version__, "0.1.11") is True
+    assert release_tag_matches_package_version(f"v{__version__}", __version__) is True
+
+
+def test_stale_packaged_version_keeps_offering_the_same_github_release() -> None:
+    payload = {
+        **RELEASE_PAYLOAD,
+        "tag_name": "v0.1.11",
+        "html_url": "https://github.com/austinslatey/local-llm-agent/releases/tag/v0.1.11",
+        "body": "Windows build tagged v0.1.11.",
+    }
+    offered = parse_release_payload(payload, current_version="0.1.10")
+    assert offered.latest_version == "0.1.11"
+    assert offered.update_available is True
+    # Installing that asset restarted a binary that still reported 0.1.10.
+    after_restart = parse_release_payload(payload, current_version="0.1.10")
+    assert after_restart.update_available is True
+    assert after_restart.current_version == "0.1.10"
 
 
 def test_parse_release_payload_finds_exe_and_checksum() -> None:
@@ -151,6 +196,34 @@ def test_download_and_stage_update_rejects_bad_checksum(
             "https://example.test/LocalLLMAgent-SHA256.txt",
             target_exe=target,
         )
+    assert not (tmp_path / "LocalLLMAgent.exe.update").exists()
+
+
+def test_download_and_stage_update_rejects_identical_running_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"same-windows-exe"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".txt"):
+            return httpx.Response(200, text=f"{digest}  LocalLLMAgent.exe\n")
+        return httpx.Response(200, content=payload)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        "local_agent.updater._http_client",
+        lambda version, timeout: httpx.Client(transport=transport, timeout=timeout),
+    )
+    target = tmp_path / "LocalLLMAgent.exe"
+    target.write_bytes(payload)
+    with pytest.raises(ValueError, match="identical to the running executable"):
+        download_and_stage_update(
+            "https://example.test/LocalLLMAgent.exe",
+            "https://example.test/LocalLLMAgent-SHA256.txt",
+            target_exe=target,
+        )
+    assert target.read_bytes() == payload
     assert not (tmp_path / "LocalLLMAgent.exe.update").exists()
 
 
