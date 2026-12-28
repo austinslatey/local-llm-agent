@@ -182,6 +182,28 @@ def test_eval_run_mock_mode_writes_report(client: TestClient) -> None:
     assert "Eval failure analysis" in detail.json()["report"]
 
 
+def test_eval_run_defaults_to_live_and_requires_local_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    html = client.get("/").text
+    js = client.get("/static/app.js").text
+    assert 'id="eval-run"' in html
+    assert "Run Evals (Mock)" not in html
+    assert "Run Evals (Live)" not in html
+    assert "eval-mock" not in js
+    monkeypatch.setattr(
+        "local_agent.web.app.probe_server",
+        lambda _settings: {
+            "ok": False,
+            "hint": "Start Ollama or LM Studio, then run evals again.",
+            "error": "Could not connect",
+        },
+    )
+    response = client.post("/api/evals/run", json={"limit": 1})
+    assert response.status_code == 503
+    assert "Ollama" in response.json()["detail"]
+
+
 def test_index_serves_ui(client: TestClient) -> None:
     response = client.get("/")
     assert response.status_code == 200
@@ -195,7 +217,49 @@ def test_index_serves_ui(client: TestClient) -> None:
     assert "Settings" in response.text
     assert "Copy prompt" in client.get("/static/app.js").text
     assert "mock-toggle" not in client.get("/static/app.js").text
+    assert "Run Evals (Mock)" not in response.text
+    assert 'id="eval-run"' in response.text
+    assert 'id="clear-chat-files"' in response.text
+    assert 'id="clear-image-files"' in response.text
+    assert 'id="clear-reels-files"' in response.text
+    assert "image-lora-done" in response.text
     assert client.get("/static/app.js").status_code == 200
+    studio_js = client.get("/static/studio.js").text
+    assert "composedPath" in studio_js
+    assert "stopPropagation" in studio_js
+
+
+def test_workspace_sections_and_clear_by_section(client: TestClient, sample_workspace: Path, tmp_path: Path) -> None:
+    listing = client.get("/api/workspace").json()
+    assert "sections" in listing
+    assert listing["sections"]["chat"]
+    images_dir = Path(client.app.state.settings.images_dir)
+    images_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / "demo.png").write_bytes(b"png")
+    reel_dir = sample_workspace / "reels" / "abc123def456"
+    reel_dir.mkdir(parents=True, exist_ok=True)
+    (reel_dir / "reel.mp4").write_bytes(b"mp4")
+    (reel_dir / "job.json").write_text(
+        '{"job_id":"abc123def456","status":"done","progress":100,"stage_message":"Reel ready","created_at":"2026-12-28T00:00:00Z","duration_seconds":15,"tone":"calm","music_mood":"lofi"}',
+        encoding="utf-8",
+    )
+    client.app.state.reels._load_history()
+    refreshed = client.get("/api/workspace").json()
+    assert any(item["filename"] == "demo.png" for item in refreshed["sections"]["image"])
+    chat_clear = client.post("/api/workspace/clear", json={"section": "chat"})
+    assert chat_clear.status_code == 200
+    chat_paths = {item["path"] for item in chat_clear.json()["sections"]["chat"]}
+    assert "notes/project-atlas.md" not in chat_paths
+    assert (sample_workspace / "notes").is_dir()
+    image_clear = client.post("/api/workspace/clear", json={"section": "image"})
+    assert image_clear.status_code == 200
+    assert image_clear.json()["sections"]["image"] == []
+    assert not (images_dir / "demo.png").exists()
+    reels_clear = client.post("/api/workspace/clear", json={"section": "reels"})
+    assert reels_clear.status_code == 200
+    assert not reel_dir.exists()
+    bad = client.post("/api/workspace/clear", json={"section": "tasks"})
+    assert bad.status_code == 400
 
 
 def test_live_workspace_starts_empty(tmp_path: Path) -> None:

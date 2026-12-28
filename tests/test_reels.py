@@ -25,6 +25,7 @@ from local_agent.reels.pipeline import (
 from local_agent.reels.planner import (
     build_caption_chunks,
     plan_matches_script,
+    plan_reel,
     plan_reel_heuristic,
     realign_plan_to_audio,
     split_script_sentences,
@@ -269,6 +270,19 @@ def test_end_to_end_ffmpeg_render(tmp_path: Path) -> None:
     assert video_stream["height"] == 1920
 
 
+def test_frame_descriptions_override_visual_prompts() -> None:
+    request = ReelRequest(
+        script=SCRIPT,
+        duration_seconds=15,
+        llm_model="off",
+        frame_descriptions=["neon alley close-up", "", "sunlit desk with a saved note"],
+    )
+    plan = plan_reel(request)
+    assert plan.segments[0].visual_prompt == "neon alley close-up"
+    assert plan.segments[2].visual_prompt == "sunlit desk with a saved note"
+    assert plan.segments[1].visual_prompt != ""
+
+
 def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     caps = client.get("/api/reels/capabilities")
     assert caps.status_code == 200
@@ -304,6 +318,26 @@ def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     assert "Off (use script as-is)" in html
     assert client.get("/static/reels.js").status_code == 200
     assert "llm_model" in client.get("/static/reels.js").text
+    assert 'id="reels-frame-list"' in html
+    assert "Photo frame description" in client.get("/static/reels.js").text
+    described = client.post(
+        "/api/reels/plan",
+        json={
+            "hook": "Stop scrolling — this 30-second trick changes how you plan your day.",
+            "body": "Most people start with a huge to-do list and freeze.",
+            "cta": "Save this and try it before lunch.",
+            "duration_seconds": 30,
+            "llm_model": "off",
+            "frame_descriptions": [
+                "close-up of a phone lighting a dark desk, cyan rim light",
+                "overhead shot of a tiny first step on a paper list",
+                "wide 9:16 frame of a saved note on a sunlit table",
+            ],
+        },
+    )
+    assert described.status_code == 200
+    described_plan = described.json()["plan"]
+    assert described_plan["segments"][0]["visual_prompt"].startswith("close-up of a phone")
 
 
 def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
@@ -339,6 +373,13 @@ def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
     assert any(item["job_id"] == job_id for item in history["jobs"])
     deleted = client.delete(f"/api/reels/jobs/{job_id}")
     assert deleted.status_code == 200
+    history_after = client.get("/api/reels/history").json()
+    assert all(item["job_id"] != job_id for item in history_after["jobs"])
+    html = client.get("/").text
+    js = client.get("/static/reels.js").text
+    assert "reels-history-delete" in js
+    assert 'id="reels-plan-details"' in html
+    assert "<details id=\"reels-plan-details\"" in html
 
 
 def test_llm_model_off_uses_heuristic_planner(monkeypatch: pytest.MonkeyPatch) -> None:
