@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from local_agent import __version__
 from local_agent.config import load_settings
 from local_agent.web.app import create_app
 
@@ -39,6 +40,7 @@ def test_status_reports_provider_workspace_and_tools(client: TestClient, sample_
     assert "list_email" in tool_names
     assert payload["email"]["configured"] is False
     assert payload["email"]["source"] == "mailbox"
+    assert payload["version"] == __version__
 
 
 def test_status_lists_builtin_tools_without_spawning_mcp(

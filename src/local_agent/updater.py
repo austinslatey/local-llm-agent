@@ -53,11 +53,17 @@ class UpdateCheckResult:
         return asdict(self)
 
 
-def parse_version(tag: str) -> tuple[int, ...]:
-    """Parse ``v0.1.2`` or ``0.1.2`` into a comparable integer tuple."""
+def normalize_release_version(tag: str) -> str:
+    """Return a release tag or package version without a leading ``v``."""
     text = (tag or "").strip()
     if text.lower().startswith("v"):
         text = text[1:]
+    return text
+
+
+def parse_version(tag: str) -> tuple[int, ...]:
+    """Parse ``v0.1.2`` or ``0.1.2`` into a comparable integer tuple."""
+    text = normalize_release_version(tag)
     parts: list[int] = []
     for raw in text.split("."):
         digits = ""
@@ -70,6 +76,25 @@ def parse_version(tag: str) -> tuple[int, ...]:
             break
         parts.append(int(digits))
     return tuple(parts) if parts else (0,)
+
+
+def versions_equal(left: str, right: str) -> bool:
+    """Return True when two dotted versions or tags name the same release."""
+    left_parts = parse_version(left)
+    right_parts = parse_version(right)
+    width = max(len(left_parts), len(right_parts))
+    left_parts += (0,) * (width - len(left_parts))
+    right_parts += (0,) * (width - len(right_parts))
+    return left_parts == right_parts
+
+
+def release_tag_matches_package_version(tag: str, package_version: str) -> bool:
+    """Return True when a GitHub tag such as ``v0.1.12`` matches ``0.1.12``."""
+    normalized_tag = normalize_release_version(tag)
+    normalized_package = normalize_release_version(package_version)
+    return bool(normalized_tag) and bool(normalized_package) and versions_equal(
+        normalized_tag, normalized_package
+    )
 
 
 def is_newer_version(latest: str, current: str) -> bool:
@@ -119,7 +144,7 @@ def parse_release_payload(
 ) -> UpdateCheckResult:
     """Turn a GitHub ``/releases/latest`` payload into an update check result."""
     latest_tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
-    latest_version = latest_tag[1:] if latest_tag.lower().startswith("v") else latest_tag
+    latest_version = normalize_release_version(latest_tag)
     assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
     download_url = _asset_url(assets, EXE_ASSET_NAME)
     checksum_url = _asset_url(assets, CHECKSUM_ASSET_NAME)
@@ -233,11 +258,28 @@ def download_and_stage_update(
                     raise ValueError(
                         f"SHA-256 mismatch for downloaded update: expected {expected}, got {actual}."
                     )
+            _reject_identical_update(staged, target)
     except Exception:
         if staged.exists():
             staged.unlink(missing_ok=True)
         raise
     return staged
+
+
+def _reject_identical_update(staged: Path, target: Path) -> None:
+    """Refuse a staged file that is byte-identical to the running executable.
+
+    A GitHub tag can be newer than the version baked into the published
+    ``.exe``. Installing that asset would restart the same build and leave
+    the reported version unchanged.
+    """
+    if not target.is_file() or not staged.is_file():
+        return
+    if sha256_file(staged) == sha256_file(target):
+        raise ValueError(
+            "Downloaded update is identical to the running executable. "
+            "The GitHub Release asset does not contain a newer build."
+        )
 
 
 def _is_pyinstaller_env_var(key: str, *, case_insensitive: bool) -> bool:

@@ -30,6 +30,56 @@ jobs:
           pip install -e ".[desktop,packaging]"
           pip install pytest pytest-asyncio
 
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "No release tag provided; skipping GitHub Release publish."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify package version matches release tag
+        if: steps.meta.outputs.publish == 'true'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          from local_agent import __version__
+          from local_agent.updater import release_tag_matches_package_version
+
+          tag = os.environ["RELEASE_TAG"]
+          pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
+          match = re.search(r'(?m)^version = "([^"]+)"', pyproject)
+          if match is None:
+              raise SystemExit("pyproject.toml is missing a project version.")
+          pyproject_version = match.group(1)
+          if pyproject_version != __version__:
+              raise SystemExit(
+                  f"pyproject.toml version {pyproject_version} does not match "
+                  f"local_agent.__version__ {__version__}."
+              )
+          if not release_tag_matches_package_version(tag, __version__):
+              raise SystemExit(
+                  f"Release tag {tag} does not match packaged version {__version__}. "
+                  "Bump pyproject.toml and src/local_agent/__init__.py before tagging."
+              )
+          print(f"Release tag {tag} matches packaged version {__version__}.")
+          PY
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+
       - name: Run tests
         env:
           PYTHONUTF8: "1"
@@ -51,6 +101,36 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      - name: Verify packaged exe reports the release version
+        if: steps.meta.outputs.publish == 'true'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          dist/LocalLLMAgent.exe --version
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          if (-not (Test-Path LocalLLMAgent-version.txt)) {
+            Write-Error "LocalLLMAgent.exe --version did not write LocalLLMAgent-version.txt."
+            exit 1
+          }
+          $env:REPORTED_VERSION = (Get-Content LocalLLMAgent-version.txt -Raw).Trim()
+          python -c @"
+          import os
+          from local_agent.updater import normalize_release_version, versions_equal
+          reported = os.environ.get('REPORTED_VERSION', '').strip()
+          expected = normalize_release_version(os.environ['RELEASE_TAG'])
+          if not reported:
+              raise SystemExit('LocalLLMAgent.exe --version wrote an empty version.')
+          if not versions_equal(reported, expected):
+              raise SystemExit(
+                  f'Packaged exe reports {reported}, but release tag expects {expected}.'
+              )
+          print(f'Packaged exe reports {reported}.')
+          "@
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+
       - name: Write SHA-256 checksum
         shell: bash
         run: |
@@ -66,23 +146,6 @@ jobs:
           )
           print(digest)
           PY
-
-      - name: Resolve release tag
-        id: meta
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          if [ -z "$TAG" ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "No release tag provided; skipping GitHub Release publish."
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Publish GitHub Release
         if: steps.meta.outputs.publish == 'true'

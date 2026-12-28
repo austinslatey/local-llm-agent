@@ -27,6 +27,8 @@ mcp_servers.json
 # Runtime artifacts
 runs/
 *.jsonl.bak
+LocalLLMAgent-version.txt
+LocalLLMAgent-smoke-test.log
 
 # Test / lint
 .pytest_cache/
