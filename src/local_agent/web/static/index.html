@@ -186,13 +186,35 @@
             <button id="refresh-workspace" class="btn btn-ghost" type="button">Refresh</button>
           </div>
           <div class="split">
-            <ul id="file-tree" class="file-tree"></ul>
+            <div class="workspace-sections">
+              <section class="workspace-section" data-section="chat">
+                <div class="workspace-section-head">
+                  <h3>Chat</h3>
+                  <button id="clear-chat-files" class="btn btn-ghost" type="button">Clear all</button>
+                </div>
+                <ul id="file-tree" class="file-tree"></ul>
+              </section>
+              <section class="workspace-section" data-section="image">
+                <div class="workspace-section-head">
+                  <h3>Image</h3>
+                  <button id="clear-image-files" class="btn btn-ghost" type="button">Clear all</button>
+                </div>
+                <ul id="image-file-tree" class="file-tree"></ul>
+              </section>
+              <section class="workspace-section" data-section="reels">
+                <div class="workspace-section-head">
+                  <h3>Reels</h3>
+                  <button id="clear-reels-files" class="btn btn-ghost" type="button">Clear all</button>
+                </div>
+                <ul id="reels-file-tree" class="file-tree"></ul>
+              </section>
+            </div>
             <article class="preview">
               <header>
                 <code id="preview-path">Select a file</code>
               </header>
               <div id="preview-body" class="preview-body empty-state">
-                Inbox notes, project docs, and generated briefs appear here.
+                Chat notes, generated images, and reels appear here.
               </div>
             </article>
           </div>
@@ -323,8 +345,7 @@
               <span>Limit</span>
               <input id="eval-limit" type="number" min="1" max="50" placeholder="All" />
             </label>
-            <button id="eval-mock" class="btn btn-primary" type="button">Run Evals (Mock)</button>
-            <button id="eval-live" class="btn btn-secondary" type="button">Run Evals (Live)</button>
+            <button id="eval-run" class="btn btn-primary" type="button">Run Evals</button>
           </div>
           <div class="stat-grid" id="eval-stats">
             <article class="stat-card"><span>Pass rate</span><strong id="stat-pass-rate">—</strong></article>
@@ -359,7 +380,7 @@
             <h2>Failure report</h2>
             <code id="eval-run-id"></code>
           </div>
-          <pre id="eval-report" class="report">Run mock evals to generate a Markdown failure report.</pre>
+          <pre id="eval-report" class="report">Run evals against your local model to generate a Markdown failure report.</pre>
         </section>
         <section class="panel">
           <div class="panel-head">
@@ -646,8 +667,12 @@
             </div>
             <div id="image-lora-popover" class="image-popover image-lora-popover" hidden>
               <input id="image-lora-search" type="search" placeholder="Search LoRAs..." />
+              <p class="lede">Select one or more LoRAs. The list stays open until you click Done.</p>
               <div id="image-lora-available" class="image-lora-available"></div>
               <div id="image-lora-active" class="image-lora-active"></div>
+              <div class="action-row">
+                <button id="image-lora-done" class="btn btn-primary" type="button">Done</button>
+              </div>
             </div>
             <div id="image-advanced-popover" class="image-popover image-advanced-popover" hidden>
               <label>Steps <input id="image-steps" type="number" min="1" max="150" placeholder="auto" /></label>
@@ -691,6 +716,16 @@
             <textarea id="reels-cta" rows="2" placeholder="Tell viewers what to do next…"></textarea>
           </label>
           <button id="reels-sample" class="btn btn-ghost" type="button">Insert sample hook structure</button>
+          <section id="reels-frames" class="reels-frames">
+            <div class="panel-head">
+              <h3>Photo frames</h3>
+              <button id="reels-refresh-frames" class="btn btn-ghost" type="button">Refresh frames</button>
+            </div>
+            <p class="lede">Preview segments to describe each photo frame the reel will generate. Those descriptions drive ComfyUI and kinetic visuals.</p>
+            <div id="reels-frame-list" class="reels-frame-list">
+              <div class="empty-state">Frame descriptions appear after Preview Segments.</div>
+            </div>
+          </section>
           <label class="stack reels-duration">
             <span>Video length</span>
             <div class="reels-duration-row">
@@ -838,15 +873,18 @@
             <span id="reels-save-status" class="lede reels-save-status" hidden></span>
             <span id="reels-meta-pill" class="badge badge-muted"></span>
           </div>
-          <section id="reels-plan-details" class="reels-plan-details" hidden>
-            <div class="panel-head reels-plan-summary">
+          <details id="reels-plan-details" class="reels-plan-details" hidden>
+            <summary class="reels-plan-summary">
               <h3>Timed Segments &amp; Captions</h3>
               <button id="reels-copy-plan" class="btn btn-ghost" type="button">Copy Segments &amp; Captions</button>
-            </div>
+            </summary>
             <div id="reels-plan-body"></div>
-          </section>
+          </details>
           <div class="reels-history">
-            <h3>Recent Reels</h3>
+            <div class="panel-head">
+              <h3>Recent Reels</h3>
+              <button id="reels-clear-history" class="btn btn-ghost" type="button">Clear all</button>
+            </div>
             <div id="reels-history-strip" class="reels-history-strip empty-state">No reels yet.</div>
           </div>
         </section>

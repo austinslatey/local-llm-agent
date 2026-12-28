@@ -31,6 +31,7 @@
     poll: null,
     generating: false,
     references: [],
+    frameDescriptions: [],
   };
 
   function words(text) {
@@ -114,9 +115,18 @@
       visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
       reference_ids: state.references.map((item) => item.id),
       llm_model: $("reels-llm-model") ? $("reels-llm-model").value || "auto" : "auto",
+      frame_descriptions: collectFrameDescriptions(),
       provider: $("provider-select") ? $("provider-select").value : null,
       model: $("model-select") && $("model-select").value ? $("model-select").value : null,
     };
+  }
+
+  function collectFrameDescriptions() {
+    const fields = [...document.querySelectorAll("[data-frame-description]")];
+    if (fields.length) {
+      state.frameDescriptions = fields.map((field) => field.value.trim());
+    }
+    return state.frameDescriptions.slice();
   }
 
   function pill(label, ok, note) {
@@ -465,6 +475,7 @@
       lines.push(`## ${title} · ${Number(segment.start_sec).toFixed(1)}–${Number(segment.end_sec).toFixed(1)}s`);
       lines.push(segment.text || "");
       lines.push(`Motion / transition: ${segment.motion} · ${segment.transition}`);
+      if (segment.visual_prompt) lines.push(`Photo frame: ${segment.visual_prompt}`);
       const captions = (segment.caption_chunks || []).map((chunk) => chunk.text).join(" · ");
       lines.push(`Captions: ${captions}`);
       lines.push("");
@@ -500,6 +511,33 @@
     return copied;
   }
 
+  function renderFrameEditors(plan) {
+    const root = $("reels-frame-list");
+    if (!root) return;
+    const segments = plan.segments || [];
+    if (!segments.length) {
+      root.innerHTML = `<div class="empty-state">Frame descriptions appear after Preview Segments.</div>`;
+      return;
+    }
+    const previous = collectFrameDescriptions();
+    root.innerHTML = "";
+    segments.forEach((segment, index) => {
+      const card = document.createElement("article");
+      card.className = "reels-frame-card";
+      const saved = previous[index] || state.frameDescriptions[index] || "";
+      const suggested = saved || "";
+      card.innerHTML = `<strong>${segment.is_hook ? "Hook" : `Beat ${segment.index}`} · photo frame ${index + 1}</strong>
+        <p class="lede">${escapeHtml(segment.text)}</p>
+        <label class="stack">
+          <span>Photo frame description</span>
+          <textarea data-frame-description="${index}" rows="3" placeholder="Describe the 9:16 photo for this beat…">${escapeHtml(suggested)}</textarea>
+        </label>
+        <p class="lede">Planner visual: ${escapeHtml(segment.visual_prompt || "")}</p>`;
+      root.appendChild(card);
+    });
+    state.frameDescriptions = collectFrameDescriptions();
+  }
+
   function renderPlan(plan) {
     state.plan = plan;
     const body = $("reels-plan-body");
@@ -510,11 +548,15 @@
           <strong>${segment.is_hook ? "Hook" : `Beat ${segment.index}`} · ${segment.start_sec.toFixed(1)}–${segment.end_sec.toFixed(1)}s</strong>
           <p>${escapeHtml(segment.text)}</p>
           <p class="lede">${escapeHtml(segment.motion)} · ${escapeHtml(segment.transition)}</p>
+          <p class="lede">${escapeHtml(segment.visual_prompt || "")}</p>
           <p class="lede">${captions}</p>
         </article>`;
       })
       .join("");
-    $("reels-plan-details").hidden = !(plan.segments || []).length;
+    const details = $("reels-plan-details");
+    details.hidden = !(plan.segments || []).length;
+    details.open = false;
+    renderFrameEditors(plan);
   }
 
   function setProgress(job) {
@@ -593,6 +635,8 @@
       card.className = "reels-history-card";
       card.innerHTML = `<strong>${escapeHtml(job.duration_seconds)}s · ${escapeHtml(job.tone)}</strong><span>${escapeHtml(job.created_at)}</span>`;
       card.addEventListener("click", () => showResult(job));
+      const actions = document.createElement("div");
+      actions.className = "reels-history-actions";
       const download = document.createElement("button");
       download.type = "button";
       download.className = "btn btn-ghost reels-history-download";
@@ -606,8 +650,57 @@
           showError(error.message);
         }
       });
-      card.appendChild(download);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn btn-ghost reels-history-delete";
+      remove.textContent = "Delete";
+      remove.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        await deleteReel(job.job_id);
+      });
+      actions.appendChild(download);
+      actions.appendChild(remove);
+      card.appendChild(actions);
       strip.appendChild(card);
+    }
+  }
+
+  function resetPreview() {
+    state.jobId = null;
+    const player = $("reels-player");
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    player.hidden = true;
+    $("reels-preview-empty").hidden = false;
+    $("reels-result-actions").hidden = true;
+    $("reels-plan-details").hidden = true;
+    $("reels-plan-details").open = false;
+    $("reels-status-pill").textContent = "Idle";
+  }
+
+  async function deleteReel(jobId) {
+    if (!jobId) return;
+    if (!window.confirm("Delete this reel from recently generated reels?")) return;
+    showError("");
+    try {
+      await api(`/api/reels/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+      if (state.jobId === jobId) resetPreview();
+      await refreshHistory();
+    } catch (error) {
+      showError(error.message);
+    }
+  }
+
+  async function clearAllReels() {
+    if (!window.confirm("Clear all recently generated reels?")) return;
+    showError("");
+    try {
+      await api("/api/workspace/clear", { method: "POST", body: JSON.stringify({ section: "reels" }) });
+      resetPreview();
+      await refreshHistory();
+    } catch (error) {
+      showError(error.message);
     }
   }
 
@@ -690,7 +783,9 @@
     updatePace();
   });
   $("reels-preview-plan").addEventListener("click", previewPlan);
+  if ($("reels-refresh-frames")) $("reels-refresh-frames").addEventListener("click", previewPlan);
   $("reels-generate").addEventListener("click", generate);
+  if ($("reels-clear-history")) $("reels-clear-history").addEventListener("click", clearAllReels);
   if ($("reels-visual")) $("reels-visual").addEventListener("change", updateComfyPanel);
   if ($("reels-comfy-model")) $("reels-comfy-model").addEventListener("change", refreshReelPairing);
   if ($("reels-clip")) $("reels-clip").addEventListener("change", refreshReelPairing);
@@ -742,7 +837,9 @@
     });
   }
   updateComfyPanel();
-  $("reels-copy-plan").addEventListener("click", async () => {
+  $("reels-copy-plan").addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (!state.plan) return;
     await copyText(formatPlan(state.plan), $("reels-copy-plan"));
   });
