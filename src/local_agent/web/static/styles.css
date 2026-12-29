@@ -229,6 +229,35 @@ main {
   grid-template-columns: minmax(280px, 360px) 1fr;
 }
 
+#view-agent.is-active {
+  display: grid;
+  gap: 1rem;
+}
+
+.agent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.agent-list {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+
+.agent-card {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  border-radius: 0.8rem;
+  padding: 0.7rem 0.8rem;
+}
+
+.agent-card p {
+  margin: 0.35rem 0;
+  color: var(--muted);
+}
+
 #view-workspace.is-active {
   grid-template-columns: 1.4fr 0.9fr;
 }
@@ -253,8 +282,10 @@ main {
 }
 
 .stack textarea,
-.stack select {
+.stack select,
+.stack input {
   background: var(--bg-soft);
+  color: var(--text);
   border: 1px solid var(--line);
   border-radius: 0.65rem;
   padding: 0.48rem 0.65rem;
@@ -1149,7 +1180,9 @@ html[data-theme="light"] .context-popover {
   .topbar,
   #view-studio.is-active,
   #view-workspace.is-active,
+  #view-agent.is-active,
   #view-settings.is-active,
+  .agent-grid,
   .imap-grid,
   .split,
   .stat-grid,

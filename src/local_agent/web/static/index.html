@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>Local LLM Agent</h1>
-          <p class="brand-sub">Local chat · live email · images · reels</p>
+          <p class="brand-sub">Local chat · memory · images · reels</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -74,6 +74,7 @@
       <button class="tab" data-tab="images" type="button">Image Studio</button>
       <button class="tab" data-tab="reels" type="button">Reels Generator</button>
       <button class="tab" data-tab="workspace" type="button">Workspace</button>
+      <button class="tab" data-tab="agent" type="button">Agent</button>
       <button class="tab" data-tab="settings" type="button">Settings</button>
     </nav>
 
@@ -236,6 +237,110 @@
           </form>
           <ul id="task-list" class="task-list"></ul>
         </section>
+      </section>
+
+      <section id="view-agent" class="view">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Persistent agent</h2>
+              <p class="lede">One identity and memory shared by Chat, CLI, and optional Telegram. Retrieved context stays small; the full store lives on disk.</p>
+            </div>
+            <button id="refresh-agent" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <dl class="meta-list" id="agent-identity">
+            <div><dt>Name</dt><dd id="agent-name">—</dd></div>
+            <div><dt>ID</dt><dd id="agent-id">—</dd></div>
+            <div><dt>Data directory</dt><dd id="agent-data-dir">—</dd></div>
+            <div><dt>Telegram</dt><dd id="agent-telegram">Not configured</dd></div>
+          </dl>
+        </section>
+        <div class="agent-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Memory</h2>
+            </div>
+            <label class="stack">
+              <span>Search</span>
+              <input id="memory-query" type="search" placeholder="project codename, preference…" />
+            </label>
+            <label class="stack">
+              <span>Remember</span>
+              <input id="memory-content" type="text" placeholder="The project codename is Atlas" />
+            </label>
+            <div class="action-row">
+              <button id="memory-search" class="btn btn-secondary" type="button">Search</button>
+              <button id="memory-add" class="btn btn-primary" type="button">Save memory</button>
+            </div>
+            <div id="memory-list" class="agent-list empty-state">No memories yet.</div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Skills</h2>
+            </div>
+            <p class="lede">Successful multi-step work is extracted into reusable Markdown skills.</p>
+            <div id="skills-list" class="agent-list empty-state">No skills yet.</div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Scheduled jobs</h2>
+            </div>
+            <label class="stack">
+              <span>Plain language</span>
+              <input id="job-request" type="text" placeholder="every morning at 8 write a daily brief" />
+            </label>
+            <div class="action-row">
+              <button id="job-add" class="btn btn-primary" type="button">Schedule</button>
+              <button id="job-tick" class="btn btn-ghost" type="button">Run due jobs</button>
+            </div>
+            <div id="jobs-list" class="agent-list empty-state">No jobs yet.</div>
+            <div id="job-notes" class="lede"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Subagents</h2>
+            </div>
+            <label class="stack">
+              <span>Task</span>
+              <input id="subagent-task" type="text" placeholder="Summarize the pipeline logs" />
+            </label>
+            <div class="action-row">
+              <button id="subagent-spawn" class="btn btn-primary" type="button">Spawn</button>
+            </div>
+            <div id="subagents-list" class="agent-list empty-state">No subagents yet.</div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Sandbox</h2>
+            </div>
+            <p class="lede" id="sandbox-backends">Checking local, Docker, and stub backends…</p>
+            <label class="stack">
+              <span>Command</span>
+              <input id="sandbox-command" type="text" placeholder="python -c print(2+2)" />
+            </label>
+            <div class="action-row">
+              <button id="sandbox-run" class="btn btn-secondary" type="button">Run locally</button>
+            </div>
+            <pre id="sandbox-output" class="report">Sandbox output appears here.</pre>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Backup &amp; restore</h2>
+            </div>
+            <p class="lede">Zip identity, memories, skills, sessions, jobs, and subagents. Secrets stay out of the archive.</p>
+            <div class="action-row">
+              <button id="backup-create" class="btn btn-primary" type="button">Create backup</button>
+            </div>
+            <label class="stack">
+              <span>Restore from zip path</span>
+              <input id="restore-path" type="text" placeholder="Full path to a backup zip" />
+            </label>
+            <div class="action-row">
+              <button id="backup-restore" class="btn btn-secondary" type="button">Restore</button>
+            </div>
+            <p id="backup-status" class="lede">No backup yet.</p>
+          </section>
+        </div>
       </section>
 
       <section id="view-settings" class="view">
@@ -1067,6 +1172,7 @@
       </section>
     </main>
     <script src="/static/app.js"></script>
+    <script src="/static/agent.js"></script>
     <script src="/static/comfyui.js"></script>
     <script src="/static/studio.js"></script>
     <script src="/static/reels.js"></script>

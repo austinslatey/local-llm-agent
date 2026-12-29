@@ -13,13 +13,15 @@ The landing page is served from [`docs/index.html`](docs/index.html), [`docs/sty
 
 Full walkthrough video: [docs/media/dashboard-demo.mp4](docs/media/dashboard-demo.mp4)
 
-The landing page and demo media show the current dashboard tabs: Chat, Image Studio, Reels Generator, Workspace, and Settings. Chat keeps thinking, copy controls, MCP tools, and the context window visible. Image Studio keeps the LoRA picker open for multi-select. Reels Generator uses per-frame photo descriptions, a collapsible Timed Segments & Captions panel, and Recent Reels delete/clear. Workspace has per-section Clear all for Chat, Image, and Reels. Settings covers email, hardware, connections, live 50-case evals, and the Windows updater.
+The landing page and demo media show the current dashboard tabs: Chat, Image Studio, Reels Generator, Workspace, Agent, and Settings. Chat keeps thinking, copy controls, MCP tools, and the context window visible. Image Studio keeps the LoRA picker open for multi-select. Reels Generator uses per-frame photo descriptions, a collapsible Timed Segments & Captions panel, and Recent Reels delete/clear. Workspace has per-section Clear all for Chat, Image, and Reels. Agent browses identity, memory, skills, scheduled jobs, subagents, sandbox backends, and backup/restore. Settings covers email, hardware, connections, live 50-case evals, and the Windows updater.
 
 The design follows three pillars:
 
 1. **Effective agent architecture** — an inspectable tool-calling loop, not a black-box framework.
 2. **Real tools via MCP** — a sandboxed workspace server plus a client that can attach extra MCP servers.
 3. **Evals first** — realistic cases, code graders, JSONL logs, and a Markdown failure report after every prompt or model change.
+
+A fourth layer sits under those pillars: one persistent agent identity, bounded memory, extracted skills, optional chat connectors, a natural-language scheduler, isolated subagents, and pluggable sandboxes. Details live in [`docs/architecture/README.md`](docs/architecture/README.md).
 
 ## Architecture
 
@@ -234,7 +236,8 @@ The dashboard has these views:
 2. **Image Studio** — generate and edit images with a local ComfyUI install, using the checkpoints, diffusion models, and LoRAs already on disk. The LoRA picker stays open so you can select more than one LoRA before clicking **Done**.
 3. **Reels Generator** — a four-step creative tool: Script, Frames, Visuals & Timing, and Preview & Render. Write a hook, body, and CTA, generate a compact photo-frame grid, choose 15–45 seconds, and export a vertical TikTok/Reels/Shorts MP4. **Timed Segments & Captions** stays collapsed until you open it. Recent reels appear as a gallery and can be deleted one at a time or cleared all at once.
 4. **Workspace** — sandboxed files grouped into Chat, Image, and Reels, with **Clear all** for each section, markdown/image/video preview, and a task list you can edit directly.
-5. **Settings** — Email & Accounts, Hardware & Models, Traces & Evals, and Connections & Updates. **Run Evals** grades the 50-case harness against your local model and writes pass-rate cards, per-category bars, and the Markdown failure report.
+5. **Agent** — persistent identity, memory search, extracted skills, plain-language scheduled jobs, subagent runs, sandbox backends, and data-directory backup/restore.
+6. **Settings** — Email & Accounts, Hardware & Models, Traces & Evals, and Connections & Updates. **Run Evals** grades the 50-case harness against your local model and writes pass-rate cards, per-category bars, and the Markdown failure report.
 
 ![Chat tab with live local model, thinking panel, copy controls, and discovered MCP tools](docs/media/ui-chat.png)
 
@@ -317,6 +320,52 @@ Connect Gmail from **Settings → Email & Accounts** with **Sign in with Google*
 ![Settings Connections and Updates with provider URL, ComfyUI launcher, and update checks](docs/media/ui-settings-connections.png)
 
 The packaged Windows app also has an **Update** button; see [In-app Updates](#in-app-updates).
+
+## Persistent agent, memory, and connectors
+
+Live CLI chat, dashboard Chat, and optional Telegram share one identity and memory store. The data directory defaults to the per-user `LocalLLMAgent` folder, or `LOCAL_AGENT_DATA_DIR` when set.
+
+```bash
+local-agent identity
+local-agent memory add "The project codename is Atlas" --kind project
+local-agent memory search Atlas
+local-agent skills list
+local-agent schedule add "every morning at 8 write a daily brief"
+local-agent schedule list
+local-agent gateway
+```
+
+Say **Remember that …** in chat to store a fact without a special tool. Say **Schedule …** with a phrase such as `every morning at 8` — cron syntax is never required. Jobs notify only on failures or meaningful results.
+
+Telegram uses Bot API long polling. Set `LOCAL_AGENT_TELEGRAM_TOKEN` and optionally `LOCAL_AGENT_TELEGRAM_ALLOWED_CHATS`. If the token is missing, the connector stays idle.
+
+Backup and restore the data directory when moving machines:
+
+```bash
+local-agent backup create --out ./local-agent-backup.zip
+local-agent backup restore ./local-agent-backup.zip --data-dir /path/to/fresh-data
+```
+
+Subagents keep their own history, workdir, and logs. The parent only sees a short summary:
+
+```bash
+local-agent subagent spawn "Run the pipeline"
+local-agent subagent run-script <id> ./job.py
+local-agent subagent inspect <id>
+local-agent subagent stop <id>
+local-agent subagent resume <id>
+```
+
+Experiment commands run in the local sandbox by default (timeout, cwd jail, env scrubbing, POSIX rlimits). Docker is used when the daemon is available. SSH, Singularity, and Modal are stubbed behind the same interface.
+
+```bash
+local-agent sandbox backends
+local-agent sandbox run -- python -c "print('ok')"
+```
+
+Memory, schedule, subagent, and sandbox tools stay out of the default model context. Set `LOCAL_AGENT_CAPABILITIES=1` to expose them as optional tools. Mock runs and the eval harness skip memory so grades stay deterministic.
+
+The **Agent** dashboard tab is the same store: search memory, schedule a job in plain language, spawn a subagent, run a local sandbox command, and create or restore a backup zip.
 
 ## MCP server and extra tools
 

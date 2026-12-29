@@ -14,15 +14,18 @@ from rich.console import Console
 from rich.table import Table
 
 from local_agent import __version__
-from local_agent.agent import MUTATING_TOOLS, Agent
+from local_agent.agent import MUTATING_TOOLS
+from local_agent.backup import create_backup, restore_backup
 from local_agent.config import Settings, load_settings
 from local_agent.email_mailbox import email_status, list_email
 from local_agent.evals.runner import run_evals
 from local_agent.hardware import detect_hardware
-from local_agent.llm import LocalLLM, ToolCall, probe_server
-from local_agent.mcp_client import MCPClientManager
+from local_agent.live import run_live_turn
+from local_agent.llm import ToolCall, probe_server
 from local_agent.mcp_server.server import main as run_mcp_server
 from local_agent.recommender import recommend_models
+from local_agent.runtime import AgentRuntime
+from local_agent.sandbox.base import SandboxLimits
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -435,6 +438,257 @@ def logs(
         console.print(table)
 
 
+@app.command()
+def identity() -> None:
+    """Show the persistent agent identity and data directory."""
+    settings = load_settings()
+    runtime = AgentRuntime(settings)
+    payload = runtime.identity.to_dict()
+    console.print(f"Agent: [bold]{payload['name']}[/bold] ({payload['agent_id']})")
+    console.print(f"Created: {payload['created_at']}")
+    console.print(f"Data directory: {runtime.data_dir}")
+    console.print(f"Memories: {runtime.memory.count()} · Skills: {len(runtime.skills.list())}")
+
+
+memory_app = typer.Typer(help="Inspect and edit durable agent memory.")
+skills_app = typer.Typer(help="Browse extracted skills.")
+schedule_app = typer.Typer(help="Create and run natural-language scheduled jobs.")
+subagent_app = typer.Typer(help="Spawn and inspect isolated subagents.")
+sandbox_app = typer.Typer(help="Run commands in a sandbox backend.")
+backup_app = typer.Typer(help="Back up or restore the agent data directory.")
+app.add_typer(memory_app, name="memory")
+app.add_typer(skills_app, name="skills")
+app.add_typer(schedule_app, name="schedule")
+app.add_typer(subagent_app, name="subagent")
+app.add_typer(sandbox_app, name="sandbox")
+app.add_typer(backup_app, name="backup")
+
+
+@memory_app.command("list")
+def memory_list(limit: int = typer.Option(20, "--limit")) -> None:
+    runtime = AgentRuntime(load_settings())
+    rows = runtime.memory.list(limit=limit)
+    if not rows:
+        console.print("No memories yet.")
+        return
+    table = Table(title="Memories")
+    table.add_column("ID")
+    table.add_column("Kind")
+    table.add_column("Content")
+    for item in rows:
+        table.add_row(item.id, item.kind, item.content[:80])
+    console.print(table)
+
+
+@memory_app.command("search")
+def memory_search(query: str = typer.Argument(...)) -> None:
+    runtime = AgentRuntime(load_settings())
+    rows = runtime.memory.search(query)
+    if not rows:
+        console.print("No matching memories.")
+        return
+    for item in rows:
+        console.print(f"[cyan]{item.id}[/cyan] ({item.kind}) {item.content}")
+
+
+@memory_app.command("add")
+def memory_add(
+    content: str = typer.Argument(...),
+    kind: str = typer.Option("fact", "--kind"),
+) -> None:
+    runtime = AgentRuntime(load_settings())
+    record = runtime.memory.add(content, kind=kind, source="cli")
+    console.print(f"Saved memory {record.id}: {record.content}")
+
+
+@skills_app.command("list")
+def skills_list() -> None:
+    runtime = AgentRuntime(load_settings())
+    rows = runtime.skills.list()
+    if not rows:
+        console.print("No skills yet.")
+        return
+    table = Table(title="Skills")
+    table.add_column("ID")
+    table.add_column("Name")
+    table.add_column("Triggers")
+    table.add_column("Uses")
+    for skill in rows:
+        table.add_row(skill.id, skill.name, ", ".join(skill.triggers), str(skill.success_count))
+    console.print(table)
+
+
+@schedule_app.command("add")
+def schedule_add(request: str = typer.Argument(..., help="Plain language, e.g. 'every morning at 8 write a brief'")) -> None:
+    runtime = AgentRuntime(load_settings())
+    job = runtime.scheduler.add_from_text(request)
+    console.print(f"Scheduled {job.id}: {job.prompt} ({job.kind}) next {job.next_run}")
+
+
+@schedule_app.command("list")
+def schedule_list() -> None:
+    runtime = AgentRuntime(load_settings())
+    jobs = runtime.scheduler.list()
+    if not jobs:
+        console.print("No scheduled jobs.")
+        return
+    table = Table(title="Scheduled jobs")
+    table.add_column("ID")
+    table.add_column("When")
+    table.add_column("Kind")
+    table.add_column("Prompt")
+    table.add_column("Enabled")
+    for job in jobs:
+        table.add_row(job.id, job.next_run, job.kind, job.prompt[:60], "yes" if job.enabled else "no")
+    console.print(table)
+
+
+@schedule_app.command("tick")
+def schedule_tick() -> None:
+    """Run any jobs that are due right now."""
+    settings = load_settings()
+    runtime = AgentRuntime(settings)
+
+    def _runner(prompt: str) -> str:
+        result = asyncio.run(_run_once(settings, prompt, dry_run=False, assume_yes=True, history=None))
+        return result.output
+
+    runtime.scheduler.runner = _runner
+    events = runtime.scheduler.tick()
+    if not events:
+        console.print("No jobs are due.")
+        return
+    for event in events:
+        console.print(f"{event['job_id']} {event['status']}: {str(event.get('output') or '')[:200]}")
+
+
+@subagent_app.command("spawn")
+def subagent_spawn(task: str = typer.Argument(...)) -> None:
+    runtime = AgentRuntime(load_settings())
+    record = runtime.subagents.spawn(task)
+    console.print(f"Spawned {record.id} in {record.workdir}")
+
+
+@subagent_app.command("list")
+def subagent_list() -> None:
+    runtime = AgentRuntime(load_settings())
+    rows = runtime.subagents.list()
+    if not rows:
+        console.print("No subagents.")
+        return
+    table = Table(title="Subagents")
+    table.add_column("ID")
+    table.add_column("Status")
+    table.add_column("Task")
+    table.add_column("Summary")
+    for item in rows:
+        table.add_row(item.id, item.status, item.task[:40], item.summary[:50])
+    console.print(table)
+
+
+@subagent_app.command("inspect")
+def subagent_inspect(subagent_id: str = typer.Argument(...)) -> None:
+    runtime = AgentRuntime(load_settings())
+    payload = runtime.subagents.inspect(subagent_id)
+    console.print_json(data=payload)
+
+
+@subagent_app.command("run-script")
+def subagent_run_script(
+    subagent_id: str = typer.Argument(...),
+    script: Path = typer.Argument(..., exists=True, readable=True),
+) -> None:
+    runtime = AgentRuntime(load_settings())
+    result = runtime.subagents.run_script(subagent_id, script.name, source=script.read_text(encoding="utf-8"))
+    console.print(result["summary"])
+    if not result["ok"]:
+        raise typer.Exit(code=1)
+
+
+@subagent_app.command("stop")
+def subagent_stop(subagent_id: str = typer.Argument(...)) -> None:
+    runtime = AgentRuntime(load_settings())
+    record = runtime.subagents.stop(subagent_id)
+    console.print(f"{record.id} is {record.status}")
+
+
+@subagent_app.command("resume")
+def subagent_resume(subagent_id: str = typer.Argument(...)) -> None:
+    runtime = AgentRuntime(load_settings())
+    record = runtime.subagents.resume(subagent_id)
+    console.print(f"{record.id} is {record.status}")
+
+
+@sandbox_app.command("backends")
+def sandbox_backends() -> None:
+    runtime = AgentRuntime(load_settings())
+    table = Table(title="Sandbox backends")
+    table.add_column("Name")
+    table.add_column("Available")
+    table.add_column("Detail")
+    for item in runtime.sandbox.backends():
+        table.add_row(item["name"], "yes" if item["available"] else "no", item["detail"])
+    console.print(table)
+
+
+@sandbox_app.command("run", context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
+def sandbox_run(
+    command: list[str] = typer.Argument(..., help="Command and arguments to run."),
+    backend: str = typer.Option("local", "--backend"),
+    timeout: float = typer.Option(30.0, "--timeout"),
+) -> None:
+    runtime = AgentRuntime(load_settings())
+    result = runtime.sandbox.run(command, backend=backend, limits=SandboxLimits(timeout_seconds=timeout))
+    if result.stdout:
+        console.print(result.stdout)
+    if result.stderr:
+        console.print(f"[yellow]{result.stderr}[/yellow]")
+    if result.error:
+        console.print(f"[red]{result.error}[/red]")
+    if not result.ok:
+        raise typer.Exit(code=1)
+
+
+@backup_app.command("create")
+def backup_create(
+    destination: Path | None = typer.Option(None, "--out", help="Zip path or directory."),
+    include_workspace: bool = typer.Option(False, "--include-workspace"),
+) -> None:
+    settings = load_settings()
+    payload = create_backup(settings.data_dir, destination, include_workspace=include_workspace)
+    console.print(f"Wrote backup to {payload['path']}")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    archive: Path = typer.Argument(..., exists=True, readable=True),
+    target: Path | None = typer.Option(None, "--data-dir", help="Restore into this data directory."),
+) -> None:
+    settings = load_settings()
+    payload = restore_backup(archive, target or settings.data_dir)
+    console.print(f"Restored agent {payload['agent_id']} into {payload['data_dir']}")
+
+
+@app.command()
+def gateway(
+    telegram: bool = typer.Option(True, "--telegram/--no-telegram", help="Start Telegram long polling if a token is set."),
+) -> None:
+    """Keep the scheduler (and optional Telegram connector) running."""
+    settings = load_settings()
+    runtime = AgentRuntime(settings)
+    runtime.start_background(telegram=telegram)
+    token_state = "configured" if (runtime.__dict__.get("_telegram") and runtime._telegram.configured) else "not configured"
+    console.print(f"Gateway running. Data dir: {runtime.data_dir}")
+    console.print(f"Telegram: {token_state}. Press Ctrl+C to stop.")
+    try:
+        while True:
+            threading.Event().wait(1.0)
+    except KeyboardInterrupt:
+        console.print("\nStopping gateway.")
+    finally:
+        runtime.stop_background()
+
+
 async def _run_once(
     settings: Settings,
     task: str,
@@ -453,18 +707,17 @@ async def _run_once(
             "task": task,
         },
     )
-    async with MCPClientManager(settings) as runtime:
-        agent = Agent(
-            LocalLLM(settings),
-            runtime,
-            prompt_version=settings.prompt_version,
-            max_steps=settings.max_steps,
-            dry_run=dry_run,
-            confirm=_confirm_factory(assume_yes),
-            progress=lambda message: console.print(f"[dim]{message}[/dim]"),
-            tracer=tracer,
-        )
-        return await agent.run(task, history=history)
+    return await run_live_turn(
+        settings,
+        task,
+        history=history,
+        dry_run=dry_run,
+        confirm=_confirm_factory(assume_yes),
+        progress=lambda message: console.print(f"[dim]{message}[/dim]"),
+        tracer=tracer,
+        connector="cli",
+        chat_id="local",
+    )
 
 
 # Imported by tests that assert mutating tool names stay in sync with the CLI gate.

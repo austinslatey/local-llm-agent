@@ -12,6 +12,7 @@ import sys
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from local_agent import __version__
 from local_agent.agent import Agent, AgentResult, chat_history_from_messages, sanitize_history
+from local_agent.backup import create_backup, restore_backup
 from local_agent.comfyui import (
     DEFAULT_COMFYUI_URL,
     ComfyUIError,
@@ -46,6 +48,8 @@ from local_agent.compaction import (
     resolve_context_window,
 )
 from local_agent.config import Settings, bundled_static_dir, load_settings
+from local_agent.connectors.dashboard import DashboardConnector
+from local_agent.connectors.gateway import Gateway
 from local_agent.email_mailbox import (
     MailboxError,
     disconnect_imap_account,
@@ -62,6 +66,7 @@ from local_agent.gmail_oauth import (
     start_oauth,
 )
 from local_agent.hardware import detect_hardware
+from local_agent.live import run_live_turn
 from local_agent.llm import ChatModel, LocalLLM, probe_server, pull_ollama_model
 from local_agent.mcp_client import MCPClientManager
 from local_agent.mcp_server.server import list_builtin_tools
@@ -97,6 +102,8 @@ from local_agent.reels.pipeline import (
     settings_for_reel_llm,
 )
 from local_agent.reels.recommendations import install_piper_voice, recommend_reels_setup
+from local_agent.runtime import AgentRuntime
+from local_agent.sandbox.base import SandboxLimits
 from local_agent.tracing import (
     JsonlTracer,
     latest_files,
@@ -111,19 +118,26 @@ from local_agent.updater import (
     schedule_process_exit,
 )
 from local_agent.web.schemas import (
+    BackupRestoreRequest,
     ComfyConfigRequest,
     ComfyEnhanceRequest,
     ComfyGenerateRequest,
     ComfyLaunchRequest,
     ComfyUploadRequest,
+    ConnectorMessageRequest,
     ContextUsageRequest,
     EvalRunRequest,
     GoogleClientRequest,
     ImapAccountRequest,
+    MemoryWriteRequest,
     PiperVoiceInstallRequest,
     PullModelRequest,
     ReelReferenceUploadRequest,
     RunRequest,
+    SandboxRunRequest,
+    ScheduleRequest,
+    SubagentScriptRequest,
+    SubagentSpawnRequest,
     TaskCreateRequest,
     WorkspaceClearRequest,
 )
@@ -144,10 +158,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     base_settings.evals_dir.mkdir(parents=True, exist_ok=True)
     base_settings.images_dir.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="Local LLM Agent", version=__version__)
+    runtime = AgentRuntime(base_settings)
+    gateway = Gateway(runtime)
+    dashboard = DashboardConnector()
+    dashboard.start(gateway)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        runtime.start_background(telegram=True)
+        try:
+            yield
+        finally:
+            runtime.stop_background()
+            dashboard.stop()
+
+    app = FastAPI(title="Local LLM Agent", version=__version__, lifespan=lifespan)
     app.state.settings = base_settings
     app.state.reels = ReelJobManager(base_settings)
     app.state.comfyui = get_comfyui_manager()
+    app.state.runtime = runtime
+    app.state.gateway = gateway
+    app.state.dashboard = dashboard
 
     @app.get("/")
     def index() -> FileResponse:
@@ -1157,6 +1188,156 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return result
 
+    @app.get("/api/agent")
+    def agent_snapshot() -> dict[str, Any]:
+        payload = app.state.runtime.snapshot()
+        payload["ok"] = True
+        payload["notifications"] = app.state.runtime.scheduler.notifications(limit=20)
+        return payload
+
+    @app.get("/api/memory")
+    def memory_list(q: str | None = None, limit: int = 50) -> dict[str, Any]:
+        store = app.state.runtime.memory
+        rows = store.search(q, limit=limit) if q else store.list(limit=limit)
+        return {"ok": True, "items": [item.to_dict() for item in rows], "count": store.count()}
+
+    @app.post("/api/memory")
+    def memory_add(payload: MemoryWriteRequest) -> dict[str, Any]:
+        record = app.state.runtime.memory.add(
+            payload.content, kind=payload.kind, tags=payload.tags, source="dashboard"
+        )
+        return {"ok": True, "item": record.to_dict()}
+
+    @app.delete("/api/memory/{memory_id}")
+    def memory_delete(memory_id: str) -> dict[str, Any]:
+        removed = app.state.runtime.memory.delete(memory_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        return {"ok": True, "id": memory_id}
+
+    @app.get("/api/skills")
+    def skills_list() -> dict[str, Any]:
+        return {"ok": True, "items": [item.to_dict() for item in app.state.runtime.skills.list()]}
+
+    @app.get("/api/jobs")
+    def jobs_list() -> dict[str, Any]:
+        return {"ok": True, "items": [item.to_dict() for item in app.state.runtime.scheduler.list()]}
+
+    @app.post("/api/jobs")
+    def jobs_add(payload: ScheduleRequest) -> dict[str, Any]:
+        try:
+            job = app.state.runtime.scheduler.add_from_text(payload.request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "job": job.to_dict()}
+
+    @app.post("/api/jobs/tick")
+    def jobs_tick() -> dict[str, Any]:
+        return {"ok": True, "events": app.state.runtime.scheduler.tick()}
+
+    @app.delete("/api/jobs/{job_id}")
+    def jobs_delete(job_id: str) -> dict[str, Any]:
+        removed = app.state.runtime.scheduler.delete(job_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {"ok": True, "id": job_id}
+
+    @app.get("/api/subagents")
+    def subagents_list() -> dict[str, Any]:
+        return {"ok": True, "items": [item.to_dict() for item in app.state.runtime.subagents.list()]}
+
+    @app.post("/api/subagents")
+    def subagents_spawn(payload: SubagentSpawnRequest) -> dict[str, Any]:
+        record = app.state.runtime.subagents.spawn(payload.task, backend=payload.backend)
+        return {"ok": True, "subagent": record.to_dict()}
+
+    @app.get("/api/subagents/{subagent_id}")
+    def subagents_inspect(subagent_id: str) -> dict[str, Any]:
+        try:
+            return app.state.runtime.subagents.inspect(subagent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/subagents/{subagent_id}/script")
+    def subagents_script(subagent_id: str, payload: SubagentScriptRequest) -> dict[str, Any]:
+        try:
+            return app.state.runtime.subagents.run_script(
+                subagent_id, payload.filename, args=payload.args, source=payload.source
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (RuntimeError, FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/subagents/{subagent_id}/stop")
+    def subagents_stop(subagent_id: str) -> dict[str, Any]:
+        try:
+            record = app.state.runtime.subagents.stop(subagent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True, "subagent": record.to_dict()}
+
+    @app.post("/api/subagents/{subagent_id}/resume")
+    def subagents_resume(subagent_id: str) -> dict[str, Any]:
+        try:
+            record = app.state.runtime.subagents.resume(subagent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True, "subagent": record.to_dict()}
+
+    @app.get("/api/sandbox/backends")
+    def sandbox_backends() -> dict[str, Any]:
+        return {"ok": True, "items": app.state.runtime.sandbox.backends()}
+
+    @app.post("/api/sandbox/run")
+    def sandbox_run(payload: SandboxRunRequest) -> dict[str, Any]:
+        result = app.state.runtime.sandbox.run(
+            payload.command,
+            backend=payload.backend,
+            limits=SandboxLimits(timeout_seconds=payload.timeout_seconds),
+        )
+        body = result.to_dict()
+        body["ok"] = result.ok
+        return body
+
+    @app.post("/api/backup")
+    def backup_create() -> dict[str, Any]:
+        return create_backup(app.state.runtime.data_dir)
+
+    @app.post("/api/restore")
+    def backup_restore(payload: BackupRestoreRequest) -> dict[str, Any]:
+        target = Path(payload.data_dir) if payload.data_dir else app.state.runtime.data_dir
+        try:
+            return restore_backup(Path(payload.path), target)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/connectors/message")
+    def connector_message(payload: ConnectorMessageRequest) -> dict[str, Any]:
+        if payload.connector == "dashboard":
+            text = app.state.dashboard.receive(payload.text, chat_id=payload.chat_id)
+        else:
+            from local_agent.connectors.base import InboundMessage
+
+            reply = app.state.gateway.handle(
+                InboundMessage(connector=payload.connector, chat_id=payload.chat_id, text=payload.text)
+            )
+            text = reply.text
+        return {"ok": True, "output": text, "connector": payload.connector, "chat_id": payload.chat_id}
+
+    @app.get("/api/connectors")
+    def connectors_status() -> dict[str, Any]:
+        telegram = getattr(app.state.runtime, "_telegram", None)
+        return {
+            "ok": True,
+            "identity": app.state.runtime.identity.to_dict(),
+            "connectors": [
+                {"name": "cli", "available": True},
+                {"name": "dashboard", "available": True},
+                telegram.status() if telegram is not None else {"name": "telegram", "configured": False},
+            ],
+        }
+
     @app.delete("/api/reels/jobs/{job_id}")
     def reels_delete(job_id: str) -> dict[str, Any]:
         try:
@@ -1195,6 +1376,7 @@ def _override_settings(
         live_mailbox=settings.live_mailbox,
         context_window=settings.context_window,
         compact_at_tokens=settings.compact_at_tokens,
+        data_dir=settings.data_dir,
     )
 
 
@@ -1268,19 +1450,33 @@ async def _execute_run(
     if emit is not None:
         sink = _FanoutTracer(tracer, emit)
 
-    async with MCPClientManager(settings) as runtime:
-        agent = Agent(
-            model,
-            runtime,
-            prompt_version=settings.prompt_version,
-            max_steps=settings.max_steps,
+    if payload.mock:
+        async with MCPClientManager(settings) as runtime:
+            agent = Agent(
+                model,
+                runtime,
+                prompt_version=settings.prompt_version,
+                max_steps=settings.max_steps,
+                dry_run=payload.dry_run,
+                confirm=None,
+                tracer=sink,
+                context_window=context_window,
+                compact_at_tokens=compact_at,
+            )
+            result = await agent.run(prompt, history=payload.history)
+    else:
+        result = await run_live_turn(
+            settings,
+            prompt,
+            history=payload.history,
             dry_run=payload.dry_run,
-            confirm=None,
             tracer=sink,
+            model=model,
             context_window=context_window,
             compact_at_tokens=compact_at,
+            connector="dashboard",
+            chat_id="ui",
         )
-        result = await agent.run(prompt, history=payload.history)
 
     return _serialize_run(result, settings=settings, payload=payload, model_name=model.model)
 
