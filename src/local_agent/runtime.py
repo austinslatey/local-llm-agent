@@ -144,20 +144,27 @@ class AgentRuntime:
 
     def start_background(self, *, telegram: bool = True) -> None:
         self.scheduler.start()
-        if telegram:
-            from local_agent.connectors.gateway import Gateway
-            from local_agent.connectors.telegram import TelegramConnector
+        from local_agent.connectors.gateway import Gateway
+        from local_agent.connectors.registry import ConnectorHub
 
-            gateway = getattr(self, "_gateway", None)
-            if gateway is None:
-                gateway = Gateway(self)
-                self._gateway = gateway
-            connector = TelegramConnector()
-            self._telegram = connector
-            connector.start(gateway)
+        gateway = getattr(self, "_gateway", None)
+        if gateway is None:
+            gateway = Gateway(self)
+            self._gateway = gateway
+        hub = ConnectorHub(gateway)
+        if not telegram:
+            hub.telegram.token = ""
+        self._hub = hub
+        self._telegram = hub.telegram
+        hub.start()
+        # Catch up any jobs that came due while the process was offline.
+        self.scheduler.tick()
 
     def stop_background(self) -> None:
         self.scheduler.stop()
+        hub = getattr(self, "_hub", None)
+        if hub is not None:
+            hub.stop()
         connector = getattr(self, "_telegram", None)
         if connector is not None:
             connector.stop()
@@ -173,8 +180,19 @@ class AgentRuntime:
             "subagents": [item.to_dict() for item in self.subagents.list()],
             "sandbox": self.sandbox.backends(),
             "telegram": telegram.status() if telegram is not None else {"configured": False, "running": False},
+            "connectors": self.connector_statuses(),
             "capabilities": capabilities_enabled(),
+            "service": _service_status(),
         }
+
+    def connector_statuses(self) -> list[dict[str, Any]]:
+        hub = getattr(self, "_hub", None)
+        if hub is not None:
+            return hub.statuses()
+        from local_agent.connectors.gateway import Gateway
+        from local_agent.connectors.registry import ConnectorHub
+
+        return ConnectorHub(Gateway(self)).statuses()
 
     def _persist_exchange(self, connector: str, chat_id: str, user_text: str, assistant_text: str) -> None:
         append_turn(self.data_dir, connector=connector, chat_id=chat_id, role="user", content=user_text)
@@ -186,18 +204,32 @@ class AgentRuntime:
 
     def _notify(self, event: dict[str, Any]) -> None:
         self._notifications.append(event)
+        status = event.get("status")
+        output = event.get("output") or ""
+        text = f"Scheduled job {event.get('job_id')} {status}: {output[:500]}"
+        preferred = (os.environ.get("LOCAL_AGENT_NOTIFY_CONNECTOR") or "").strip() or None
+        hub = getattr(self, "_hub", None)
+        if hub is not None and hub.notify(text, preferred=preferred):
+            return
         connector = getattr(self, "_telegram", None)
         if connector is None or not getattr(connector, "configured", False):
             return
         chat = next(iter(sorted(connector.allowed_chats)), None)
         if not chat:
             return
-        status = event.get("status")
-        output = event.get("output") or ""
-        connector.send(chat, f"Scheduled job {event.get('job_id')} {status}: {output[:500]}")
+        connector.send(chat, text)
 
     def _default_runner(self, prompt: str, history: list[dict[str, str]], preamble: str) -> str:
         # Gateway/CLI tests inject a runner. Live surfaces call the agent loop separately.
         if preamble:
             return f"{preamble}\n\n{prompt}"
         return prompt
+
+
+def _service_status() -> dict[str, Any]:
+    from local_agent.service import service_status
+
+    try:
+        return service_status()
+    except Exception as exc:  # noqa: BLE001 - snapshot should still render
+        return {"ok": False, "error": str(exc)}
