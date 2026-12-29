@@ -266,6 +266,27 @@ class ReelJobManager:
         path = self.job_dir(job_id) / "reel.mp4"
         return path if path.is_file() else None
 
+    def frame_path(self, job_id: str, index: int) -> Path | None:
+        if index < 0:
+            return None
+        frames_dir = (self.job_dir(job_id) / "frames").resolve()
+        candidate = (frames_dir / f"frame_{index:02d}.png").resolve()
+        try:
+            candidate.relative_to(frames_dir)
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None
+
+    def poster_path(self, job_id: str) -> Path | None:
+        first = self.frame_path(job_id, 0)
+        if first is not None:
+            return first
+        frames_dir = self.job_dir(job_id) / "frames"
+        if not frames_dir.is_dir():
+            return None
+        matches = sorted(frames_dir.glob("frame_*.png"))
+        return matches[0] if matches else None
+
     def save_to_downloads(self, job_id: str) -> dict[str, Any]:
         source = self.video_path(job_id)
         if source is None:

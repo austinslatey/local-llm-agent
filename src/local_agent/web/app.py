@@ -1064,6 +1064,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         jobs = [item.model_dump() for item in app.state.reels.history()]
         return {"ok": True, "jobs": jobs}
 
+    @app.get("/api/reels/jobs/{job_id}/frames/{index}")
+    def reels_frame_image(job_id: str, index: int) -> FileResponse:
+        try:
+            path = app.state.reels.frame_path(job_id, index)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        if path is None:
+            raise HTTPException(status_code=404, detail="Reel frame not found.")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/reels/jobs/{job_id}/poster")
+    def reels_poster(job_id: str) -> FileResponse:
+        try:
+            path = app.state.reels.poster_path(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid identifier.") from exc
+        if path is None:
+            raise HTTPException(status_code=404, detail="Reel poster not found.")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
     @app.get("/api/reels/video/{job_id}")
     def reels_video(job_id: str) -> FileResponse:
         path = _reel_video_file(app.state.reels, job_id)
