@@ -106,6 +106,10 @@ def detect_reel_models(
     family = best_visual.get("family") if best_visual else ""
     kind = best_visual.get("kind") if best_visual else ""
     clip_name, vae_name, pairing_note = _companions_for(catalog, checkpoint, family, kind)
+    if use_comfy and not vae_name:
+        vae_name = _first_name(catalog.get("vaes"))
+    if use_comfy and not clip_name:
+        clip_name = _first_name(catalog.get("text_encoders") or catalog.get("clips"))
 
     llm_name = best_llm["name"] if best_llm else None
     voice_id = best_voice["id"] if best_voice else "auto"
@@ -118,15 +122,13 @@ def detect_reel_models(
 
     statuses = {
         "visual": "ready" if use_comfy else "fallback",
-        "checkpoint": "ready" if checkpoint else ("not_found" if connected else "fallback"),
-        "lora": "ready" if best_lora else ("not_found" if (catalog.get("loras") or []) else "fallback"),
-        "clip": "ready" if clip_name else ("fallback" if use_comfy else "not_found"),
-        "vae": "ready" if vae_name else ("fallback" if use_comfy else "not_found"),
+        "checkpoint": "ready" if checkpoint else "not_found",
+        "lora": "ready" if best_lora else ("ready" if (catalog.get("loras") or []) else "not_found"),
+        "clip": "ready" if clip_name else "not_found",
+        "vae": "ready" if vae_name else "not_found",
         "llm": "ready" if llm_name else "not_found",
         "voice": "ready" if best_voice and best_voice.get("local") else ("fallback" if best_voice else "not_found"),
     }
-    if not llm_name:
-        statuses["llm"] = "fallback"
     if not best_voice:
         statuses["voice"] = "fallback"
 
@@ -135,12 +137,16 @@ def detect_reel_models(
         if use_comfy
         else "Visual Engine: Kinetic Motion (Offline)"
     )
-    checkpoint_label = f"Best detected: {checkpoint}" if checkpoint else "Best detected: none on this machine"
-    llm_label = f"Best detected: {llm_name}" if llm_name else "Best detected: heuristic planner"
+    checkpoint_label = f"Best detected: {checkpoint}" if checkpoint else "Best detected: Not found"
+    llm_label = f"Best detected: {llm_name}" if llm_name else "Best detected: Not found"
     voice_field = f"Best local voice: {voice_label}" if best_voice else "Best local voice: silent fallback"
-    lora_label = f"Best detected: {best_lora['name']}" if best_lora else "Best detected: none"
-    clip_label = f"Best detected: {clip_name}" if clip_name else "Best detected: checkpoint default"
-    vae_label = f"Best detected: {vae_name}" if vae_name else "Best detected: checkpoint default"
+    lora_label = (
+        f"Best detected: {best_lora['name']}"
+        if best_lora
+        else ("Best detected: none" if (catalog.get("loras") or []) else "Best detected: Not found")
+    )
+    clip_label = f"Best detected: {clip_name}" if clip_name else "Best detected: Not found"
+    vae_label = f"Best detected: {vae_name}" if vae_name else "Best detected: Not found"
 
     why = _why_this(
         tone=tone_key,
@@ -194,11 +200,11 @@ def detect_reel_models(
         },
         "recommended": {
             "visual_engine": visual_engine,
-            "comfyui_model": checkpoint,
-            "comfyui_lora": best_lora["name"] if best_lora else "",
-            "comfyui_clip": clip_name or "",
-            "comfyui_vae": vae_name or "",
-            "llm_model": llm_name or "auto",
+            "comfyui_model": checkpoint or "__not_found__",
+            "comfyui_lora": best_lora["name"] if best_lora else ("__none__" if (catalog.get("loras") or []) else "__not_found__"),
+            "comfyui_clip": clip_name or "__not_found__",
+            "comfyui_vae": vae_name or "__not_found__",
+            "llm_model": llm_name or "__not_found__",
             "voice": voice_id,
             "music_mood": music,
         },
@@ -531,6 +537,11 @@ def _companions_for(
     vae = pairing.get("vae")
     note = pairing.get("error") or f"Paired {clip or 'CLIP'} and VAE {vae or 'none'}."
     return (str(clip) if clip else None, str(vae) if vae else None, str(note))
+
+
+def _first_name(items: list[Any] | None) -> str | None:
+    names = _model_names(items)
+    return names[0] if names else None
 
 
 def _model_names(items: list[Any] | None) -> list[str]:

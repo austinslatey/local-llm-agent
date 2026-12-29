@@ -867,6 +867,7 @@
                     <label class="stack">
                       <span class="reels-field-head"><span id="reels-checkpoint-label">ComfyUI Model</span><span id="reels-checkpoint-status" class="reels-model-status">Loading</span></span>
                       <select id="reels-comfy-model">
+                        <option value="__not_found__">Not found</option>
                         <option value="">Auto checkpoint</option>
                       </select>
                     </label>
@@ -878,7 +879,9 @@
                       <label class="stack">
                         <span class="reels-field-head"><span id="reels-lora-label">LoRA</span><span id="reels-lora-status" class="reels-model-status">Loading</span></span>
                         <select id="reels-lora">
+                          <option value="__not_found__">Not found</option>
                           <option value="">None</option>
+                          <option value="auto">Auto</option>
                         </select>
                       </label>
                       <label class="stack">
@@ -888,12 +891,14 @@
                       <label class="stack">
                         <span class="reels-field-head"><span id="reels-clip-label">Text encoder</span><span id="reels-clip-status" class="reels-model-status">Loading</span></span>
                         <select id="reels-clip">
+                          <option value="__not_found__">Not found</option>
                           <option value="">Auto</option>
                         </select>
                       </label>
                       <label class="stack">
                         <span class="reels-field-head"><span id="reels-vae-label">VAE</span><span id="reels-vae-status" class="reels-model-status">Loading</span></span>
                         <select id="reels-vae">
+                          <option value="__not_found__">Not found</option>
                           <option value="">Auto</option>
                         </select>
                       </label>
@@ -902,6 +907,7 @@
                   <label class="stack reels-llm-field">
                     <span class="reels-field-head"><span id="reels-llm-label">Local LLM (Prompt Enhancer)</span><span id="reels-llm-status" class="reels-model-status">Loading</span></span>
                     <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
+                      <option value="__not_found__">Not found</option>
                       <option value="auto">Auto (active local LLM)</option>
                       <option value="off">Off (use script as-is)</option>
                     </select>

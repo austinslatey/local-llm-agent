@@ -1240,5 +1240,17 @@ def test_reels_detect_ranks_short_vertical_stack(client: TestClient) -> None:
     )
     assert fallback["recommended"]["visual_engine"] == "kinetic"
     assert fallback["statuses"]["visual"] == "fallback"
-    assert fallback["statuses"]["llm"] == "fallback"
+    assert fallback["statuses"]["llm"] == "not_found"
+    assert fallback["statuses"]["checkpoint"] == "not_found"
+    assert fallback["statuses"]["clip"] == "not_found"
+    assert fallback["statuses"]["vae"] == "not_found"
+    assert fallback["recommended"]["llm_model"] == "__not_found__"
+    assert fallback["recommended"]["comfyui_model"] == "__not_found__"
+    assert fallback["labels"]["clip"] == "Best detected: Not found"
+    assert fallback["labels"]["vae"] == "Best detected: Not found"
+    assert "checkpoint default" not in fallback["labels"]["clip"]
     assert fallback["recommended"]["voice"] == "silent"
+    html = client.get("/").text
+    assert "Not found" in html
+    assert "Auto checkpoint" in html
+    assert "Auto (active local LLM)" in html
