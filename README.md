@@ -211,19 +211,19 @@ Until the `.exe` is signed with a code-signing certificate (like Azure Trusted S
 
 The packaged Windows `.exe` checks GitHub Releases for a newer build. When a newer release exists, the header **Update** button shows the current version and a teal update-available indicator dot.
 
-![Header Update button showing the current source version v0.1.12](docs/media/update-badge.png)
+![Header Update button showing the current source version v0.1.13](docs/media/update-badge.png)
 
 Click **Update** to open the **Software update** modal. It shows the current version, the latest GitHub Release, and the release notes. In the Windows `.exe`, **Install & Restart** downloads the new `LocalLLMAgent.exe`, verifies it against the published SHA-256 checksum, replaces the running binary, and relaunches the app. **Check again** re-queries GitHub Releases.
 
-The screenshots show the current updater UI. Source on `main` is `v0.1.12`. The latest published Windows build is `v0.1.11` until the next GitHub Release is tagged.
+The screenshots show the current updater UI. Source on `main` is `v0.1.13`. The latest published Windows build is `v0.1.12` until the next GitHub Release is tagged.
 
-![Software update modal comparing current v0.1.12 with latest GitHub Release v0.1.11, plus release notes and Check again](docs/media/update-modal.png)
+![Software update modal comparing current v0.1.13 with latest GitHub Release v0.1.12, plus release notes and Check again](docs/media/update-modal.png)
 
 ### Cut a new Windows `.exe` release
 
 ```bash
-git tag v0.1.12
-git push origin v0.1.12
+git tag v0.1.13
+git push origin v0.1.13
 ```
 
 The `Release Windows exe` workflow builds `LocalLLMAgent.exe` on `windows-latest`, writes `LocalLLMAgent-SHA256.txt`, and publishes both files to the GitHub Release for that tag. You can also run the workflow manually with an optional tag input.
