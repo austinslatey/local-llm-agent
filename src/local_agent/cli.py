@@ -669,17 +669,68 @@ def backup_restore(
     console.print(f"Restored agent {payload['agent_id']} into {payload['data_dir']}")
 
 
+@app.command("connectors")
+def connectors_cmd() -> None:
+    """Show which chat connectors are configured."""
+    runtime = AgentRuntime(load_settings())
+    table = Table(title="Connectors")
+    table.add_column("Name")
+    table.add_column("Configured")
+    table.add_column("Mode")
+    table.add_column("Detail")
+    for item in runtime.connector_statuses():
+        table.add_row(
+            str(item.get("name") or ""),
+            "yes" if item.get("configured") else "no",
+            str(item.get("mode") or ""),
+            str(item.get("detail") or item.get("error") or ""),
+        )
+    console.print(table)
+
+
+service_app = typer.Typer(help="Install or remove the background gateway service.")
+app.add_typer(service_app, name="service")
+
+
+@service_app.command("status")
+def service_status_cmd() -> None:
+    from local_agent.service import service_status
+
+    payload = service_status()
+    console.print_json(data=payload)
+
+
+@service_app.command("install")
+def service_install_cmd() -> None:
+    from local_agent.service import install_service
+
+    payload = install_service()
+    console.print_json(data=payload)
+    if not payload.get("ok"):
+        raise typer.Exit(code=1)
+
+
+@service_app.command("uninstall")
+def service_uninstall_cmd() -> None:
+    from local_agent.service import uninstall_service
+
+    payload = uninstall_service()
+    console.print_json(data=payload)
+
+
 @app.command()
 def gateway(
     telegram: bool = typer.Option(True, "--telegram/--no-telegram", help="Start Telegram long polling if a token is set."),
 ) -> None:
-    """Keep the scheduler (and optional Telegram connector) running."""
+    """Keep the scheduler and optional chat connectors running."""
     settings = load_settings()
     runtime = AgentRuntime(settings)
     runtime.start_background(telegram=telegram)
-    token_state = "configured" if (runtime.__dict__.get("_telegram") and runtime._telegram.configured) else "not configured"
     console.print(f"Gateway running. Data dir: {runtime.data_dir}")
-    console.print(f"Telegram: {token_state}. Press Ctrl+C to stop.")
+    for item in runtime.connector_statuses():
+        state = "configured" if item.get("configured") else "idle"
+        console.print(f"{item.get('name')}: {state}")
+    console.print("Press Ctrl+C to stop.")
     try:
         while True:
             threading.Event().wait(1.0)

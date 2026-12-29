@@ -1327,16 +1327,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/connectors")
     def connectors_status() -> dict[str, Any]:
-        telegram = getattr(app.state.runtime, "_telegram", None)
         return {
             "ok": True,
             "identity": app.state.runtime.identity.to_dict(),
             "connectors": [
-                {"name": "cli", "available": True},
-                {"name": "dashboard", "available": True},
-                telegram.status() if telegram is not None else {"name": "telegram", "configured": False},
+                {"name": "cli", "configured": True, "available": True},
+                {"name": "dashboard", "configured": True, "available": True},
+                *app.state.runtime.connector_statuses(),
             ],
         }
+
+    @app.post("/api/connectors/whatsapp/webhook")
+    async def whatsapp_webhook(request: Request) -> dict[str, Any]:
+        hub = getattr(app.state.runtime, "_hub", None)
+        connector = hub.whatsapp if hub is not None else None
+        if connector is None:
+            from local_agent.connectors.whatsapp import WhatsAppConnector
+
+            connector = WhatsAppConnector()
+            connector.gateway = app.state.gateway
+        try:
+            payload = await request.json()
+        except Exception as exc:  # noqa: BLE001 - webhook bodies must be JSON
+            raise HTTPException(status_code=400, detail="WhatsApp webhook body must be JSON.") from exc
+        inbound = connector.handle_webhook(payload if isinstance(payload, dict) else {})
+        return {"ok": True, "handled": len(inbound)}
+
+    @app.get("/api/service")
+    def service_get() -> dict[str, Any]:
+        from local_agent.service import service_status
+
+        return service_status()
+
+    @app.post("/api/service/install")
+    def service_install() -> dict[str, Any]:
+        from local_agent.service import install_service
+
+        return install_service()
+
+    @app.post("/api/service/uninstall")
+    def service_uninstall() -> dict[str, Any]:
+        from local_agent.service import uninstall_service
+
+        return uninstall_service()
 
     @app.delete("/api/reels/jobs/{job_id}")
     def reels_delete(job_id: str) -> dict[str, Any]:

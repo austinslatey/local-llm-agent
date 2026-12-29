@@ -323,7 +323,7 @@ The packaged Windows app also has an **Update** button; see [In-app Updates](#in
 
 ## Persistent agent, memory, and connectors
 
-Live CLI chat, dashboard Chat, and optional Telegram share one identity and memory store. The data directory defaults to the per-user `LocalLLMAgent` folder, or `LOCAL_AGENT_DATA_DIR` when set.
+Live CLI chat, dashboard Chat, and optional Telegram, Discord, Slack, WhatsApp, Signal, and email-chat connectors share one identity and memory store. The data directory defaults to the per-user `LocalLLMAgent` folder, or `LOCAL_AGENT_DATA_DIR` when set.
 
 ```bash
 local-agent identity
@@ -332,12 +332,14 @@ local-agent memory search Atlas
 local-agent skills list
 local-agent schedule add "every morning at 8 write a daily brief"
 local-agent schedule list
+local-agent connectors
 local-agent gateway
+local-agent service install
 ```
 
 Say **Remember that …** in chat to store a fact without a special tool. Say **Schedule …** with a phrase such as `every morning at 8` — cron syntax is never required. Jobs notify only on failures or meaningful results.
 
-Telegram uses Bot API long polling. Set `LOCAL_AGENT_TELEGRAM_TOKEN` and optionally `LOCAL_AGENT_TELEGRAM_ALLOWED_CHATS`. If the token is missing, the connector stays idle.
+Each extra connector is optional and stays idle until its env vars are set. Allow-lists keep unknown chats out. `local-agent service install` registers a user service so scheduled jobs keep running while the dashboard is closed. Missed jobs catch up once, then retry failures with backoff.
 
 Backup and restore the data directory when moving machines:
 
@@ -356,14 +358,14 @@ local-agent subagent stop <id>
 local-agent subagent resume <id>
 ```
 
-Experiment commands run in the local sandbox by default (timeout, cwd jail, env scrubbing, POSIX rlimits). Docker is used when the daemon is available. SSH, Singularity, and Modal are stubbed behind the same interface.
+Experiment commands run in the local sandbox by default (timeout, cwd jail, env scrubbing, POSIX rlimits). Docker adds a read-only root, dropped capabilities, and no network. SSH, Singularity/Apptainer, and Modal work when those tools and credentials are present.
 
 ```bash
 local-agent sandbox backends
 local-agent sandbox run -- python -c "print('ok')"
 ```
 
-Memory, schedule, subagent, and sandbox tools stay out of the default model context. Set `LOCAL_AGENT_CAPABILITIES=1` to expose them as optional tools. Mock runs and the eval harness skip memory so grades stay deterministic.
+Memory, schedule, subagent, sandbox, search, browser, vision, TTS, image, and routing tools stay out of the default model context. Set `LOCAL_AGENT_CAPABILITIES=1` to expose them as optional tools. Search prefers a local SearXNG URL. Mock runs and the eval harness skip memory so grades stay deterministic.
 
 The **Agent** dashboard tab is the same store: search memory, schedule a job in plain language, spawn a subagent, run a local sandbox command, and create or restore a backup zip.
 

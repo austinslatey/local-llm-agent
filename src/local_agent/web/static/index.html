@@ -244,7 +244,7 @@
           <div class="panel-head">
             <div>
               <h2>Persistent agent</h2>
-              <p class="lede">One identity and memory shared by Chat, CLI, and optional Telegram. Retrieved context stays small; the full store lives on disk.</p>
+              <p class="lede">One identity and memory shared by Chat, CLI, Telegram, Discord, Slack, WhatsApp, Signal, and email chat. Retrieved context stays small; the full store lives on disk.</p>
             </div>
             <button id="refresh-agent" class="btn btn-ghost" type="button">Refresh</button>
           </div>
@@ -253,7 +253,13 @@
             <div><dt>ID</dt><dd id="agent-id">—</dd></div>
             <div><dt>Data directory</dt><dd id="agent-data-dir">—</dd></div>
             <div><dt>Telegram</dt><dd id="agent-telegram">Not configured</dd></div>
+            <div><dt>Gateway service</dt><dd id="agent-service">Not installed</dd></div>
           </dl>
+          <div id="connector-list" class="agent-list"></div>
+          <div class="action-row">
+            <button id="service-install" class="btn btn-secondary" type="button">Install gateway service</button>
+            <button id="service-uninstall" class="btn btn-ghost" type="button">Uninstall service</button>
+          </div>
         </section>
         <div class="agent-grid">
           <section class="panel">
