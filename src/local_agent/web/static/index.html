@@ -799,79 +799,51 @@
                     <h3>Visuals &amp; Timing</h3>
                   </div>
                 </div>
-                <label class="stack reels-duration">
-                  <span>Video length</span>
-                  <div class="reels-duration-row">
-                    <input id="reels-duration" type="range" min="15" max="45" step="1" value="30" />
-                    <strong id="reels-duration-label" class="reels-duration-badge">30 seconds</strong>
-                  </div>
-                </label>
-                <div class="reels-options">
-                  <label class="stack">
-                    <span>Tone / Style</span>
-                    <select id="reels-tone">
-                      <option value="energetic">Energetic</option>
-                      <option value="educational">Educational</option>
-                      <option value="storytelling">Storytelling</option>
-                      <option value="bold">Bold / Viral</option>
-                      <option value="calm">Calm / Aesthetic</option>
-                    </select>
-                  </label>
-                  <label class="stack">
-                    <span>Voice Preference</span>
-                    <select id="reels-voice">
-                      <option value="auto">Auto (local first)</option>
-                    </select>
-                  </label>
-                  <label class="stack">
-                    <span>Background Music Mood</span>
-                    <select id="reels-music">
-                      <option value="upbeat">Upbeat</option>
-                      <option value="lofi">Lo-Fi Chill</option>
-                      <option value="cinematic">Cinematic</option>
-                      <option value="hype">Hype</option>
-                      <option value="none">None</option>
-                    </select>
-                  </label>
-                  <label class="stack">
-                    <span>Visual Engine</span>
-                    <select id="reels-visual">
-                      <option value="auto">Auto (ComfyUI → Kinetic)</option>
-                      <option value="comfyui">ComfyUI (Local GPU)</option>
-                      <option value="kinetic">Kinetic Motion (Offline)</option>
-                    </select>
-                  </label>
-                  <label class="stack">
-                    <span>ComfyUI Model</span>
-                    <select id="reels-comfy-model">
-                      <option value="">Auto checkpoint</option>
-                    </select>
-                  </label>
+                <div class="reels-detect-bar">
+                  <button id="reels-load-best" class="btn btn-primary" type="button">Load Best Models</button>
+                  <button id="reels-detect-only" class="btn btn-secondary" type="button">Detect only</button>
+                  <p class="lede">Optimize for Reel scans local ComfyUI, Ollama, and system voices, then loads the highest-ranked compatible set.</p>
                 </div>
-                <div id="reels-comfy-panel" class="reels-comfy-panel">
-                  <p class="lede">ComfyUI (Local GPU) generates 9:16 scenes with your installed models. Upload screenshots to restyle them across beats, or leave them empty to create visuals from scratch. Kinetic Motion can also use screenshots as 9:16 backgrounds.</p>
-                  <p id="reels-companion-summary" class="lede">Companion CLIP / VAE are paired automatically for the selected diffusion model.</p>
+                <div id="reels-detect-summary" class="reels-detect-summary" hidden>
+                  <p id="reels-detect-stack" class="reels-detect-line"></p>
+                  <p id="reels-detect-voice" class="reels-detect-line"></p>
+                  <p id="reels-detect-vram" class="reels-detect-line"></p>
+                  <p id="reels-detect-why" class="lede"></p>
+                </div>
+                <div id="reels-reoptimize" class="reels-reoptimize" hidden>
+                  <p>Tone or length changed. Re-optimize models for this reel?</p>
+                  <button id="reels-reoptimize-apply" class="btn btn-secondary" type="button">Re-optimize</button>
+                  <button id="reels-reoptimize-dismiss" class="btn btn-ghost" type="button">Keep current</button>
+                </div>
+
+                <section class="reels-settings-group" aria-labelledby="reels-style-heading">
+                  <h4 id="reels-style-heading">Style</h4>
+                  <label class="stack reels-duration">
+                    <span>Video length</span>
+                    <div class="reels-duration-row">
+                      <input id="reels-duration" type="range" min="15" max="45" step="1" value="30" />
+                      <strong id="reels-duration-label" class="reels-duration-badge">30 seconds</strong>
+                    </div>
+                  </label>
                   <div class="reels-options">
                     <label class="stack">
-                      <span>LoRA</span>
-                      <select id="reels-lora">
-                        <option value="">None</option>
+                      <span>Tone / Style</span>
+                      <select id="reels-tone">
+                        <option value="energetic">Energetic</option>
+                        <option value="educational">Educational</option>
+                        <option value="storytelling">Storytelling</option>
+                        <option value="bold">Bold / Viral</option>
+                        <option value="calm">Calm / Aesthetic</option>
                       </select>
                     </label>
                     <label class="stack">
-                      <span>LoRA strength <strong id="reels-lora-strength-value">0.80</strong></span>
-                      <input id="reels-lora-strength" type="range" min="0" max="2" step="0.05" value="0.8" />
-                    </label>
-                    <label class="stack">
-                      <span>Text encoder</span>
-                      <select id="reels-clip">
-                        <option value="">Auto</option>
-                      </select>
-                    </label>
-                    <label class="stack">
-                      <span>VAE</span>
-                      <select id="reels-vae">
-                        <option value="">Auto</option>
+                      <span>Background Music Mood</span>
+                      <select id="reels-music">
+                        <option value="upbeat">Upbeat</option>
+                        <option value="lofi">Lo-Fi Chill</option>
+                        <option value="cinematic">Cinematic</option>
+                        <option value="hype">Hype</option>
+                        <option value="none">None</option>
                       </select>
                     </label>
                   </div>
@@ -879,9 +851,75 @@
                     <span>Visual Style / Edit Direction</span>
                     <input id="reels-visual-style" type="text" placeholder="cinematic neon cyberpunk UI showcase, clean studio lighting…" />
                   </label>
+                </section>
+
+                <section class="reels-settings-group" aria-labelledby="reels-visual-stack-heading">
+                  <h4 id="reels-visual-stack-heading">Visual generation stack</h4>
+                  <div class="reels-options">
+                    <label class="stack">
+                      <span class="reels-field-head"><span id="reels-visual-label">Visual Engine</span><span id="reels-visual-status" class="reels-model-status">Loading</span></span>
+                      <select id="reels-visual">
+                        <option value="auto">Auto (ComfyUI → Kinetic)</option>
+                        <option value="comfyui">ComfyUI (Local GPU)</option>
+                        <option value="kinetic">Kinetic Motion (Offline)</option>
+                      </select>
+                    </label>
+                    <label class="stack">
+                      <span class="reels-field-head"><span id="reels-checkpoint-label">ComfyUI Model</span><span id="reels-checkpoint-status" class="reels-model-status">Loading</span></span>
+                      <select id="reels-comfy-model">
+                        <option value="__not_found__">Not found</option>
+                        <option value="">Auto checkpoint</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="reels-comfy-panel" class="reels-comfy-panel">
+                    <p class="lede">ComfyUI (Local GPU) generates 9:16 scenes with your installed models. Kinetic Motion stays available as the offline fallback.</p>
+                    <p id="reels-companion-summary" class="lede">Companion CLIP / VAE are paired automatically for the selected diffusion model.</p>
+                    <div class="reels-options">
+                      <label class="stack">
+                        <span class="reels-field-head"><span id="reels-lora-label">LoRA</span><span id="reels-lora-status" class="reels-model-status">Loading</span></span>
+                        <select id="reels-lora">
+                          <option value="__not_found__">Not found</option>
+                          <option value="">None</option>
+                          <option value="auto">Auto</option>
+                        </select>
+                      </label>
+                      <label class="stack">
+                        <span>LoRA strength <strong id="reels-lora-strength-value">0.80</strong></span>
+                        <input id="reels-lora-strength" type="range" min="0" max="2" step="0.05" value="0.8" />
+                      </label>
+                      <label class="stack">
+                        <span class="reels-field-head"><span id="reels-clip-label">Text encoder</span><span id="reels-clip-status" class="reels-model-status">Loading</span></span>
+                        <select id="reels-clip">
+                          <option value="__not_found__">Not found</option>
+                          <option value="">Auto</option>
+                        </select>
+                      </label>
+                      <label class="stack">
+                        <span class="reels-field-head"><span id="reels-vae-label">VAE</span><span id="reels-vae-status" class="reels-model-status">Loading</span></span>
+                        <select id="reels-vae">
+                          <option value="__not_found__">Not found</option>
+                          <option value="">Auto</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                  <label class="stack reels-llm-field">
+                    <span class="reels-field-head"><span id="reels-llm-label">Local LLM (Prompt Enhancer)</span><span id="reels-llm-status" class="reels-model-status">Loading</span></span>
+                    <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
+                      <option value="__not_found__">Not found</option>
+                      <option value="auto">Auto (active local LLM)</option>
+                      <option value="off">Off (use script as-is)</option>
+                    </select>
+                    <small class="lede">Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.</small>
+                  </label>
+                </section>
+
+                <section class="reels-settings-group reels-ref-group" aria-labelledby="reels-ref-heading">
+                  <h4 id="reels-ref-heading">Reference Screenshots</h4>
                   <div id="reels-ref-dropzone" class="image-dropzone" tabindex="0">
                     <strong>Reference Screenshots</strong>
-                    <p>Drop or click to upload one or more screenshots. The model transforms them across reel scenes. Leave empty to generate from the script.</p>
+                    <p>Drop or click to upload one or more screenshots. Uploaded images can override or guide the auto-selected models. Leave empty to generate from the script.</p>
                   </div>
                   <div id="reels-ref-thumbs" class="reels-ref-thumbs" hidden></div>
                   <div id="reels-denoise-row" class="reels-denoise-row" hidden>
@@ -893,15 +931,18 @@
                     <p class="lede">Subtle stylize keeps the screenshot readable. Heavy reimagine rebuilds the scene around it.</p>
                   </div>
                   <input id="reels-ref-input" type="file" accept="image/*" multiple hidden />
-                </div>
-                <label class="stack reels-llm-field">
-                  <span>Local LLM (Prompt Enhancer)</span>
-                  <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
-                    <option value="auto">Auto (active local LLM)</option>
-                    <option value="off">Off (use script as-is)</option>
-                  </select>
-                  <small class="lede">Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.</small>
-                </label>
+                </section>
+
+                <section class="reels-settings-group" aria-labelledby="reels-audio-heading">
+                  <h4 id="reels-audio-heading">Audio stack</h4>
+                  <label class="stack">
+                    <span class="reels-field-head"><span id="reels-voice-label">Voice Preference</span><span id="reels-voice-status" class="reels-model-status">Loading</span></span>
+                    <select id="reels-voice">
+                      <option value="auto">Auto (local first)</option>
+                    </select>
+                  </label>
+                </section>
+
                 <div class="action-row">
                   <button class="btn btn-primary reels-generate" type="button" data-reels-generate>Generate Reel</button>
                 </div>

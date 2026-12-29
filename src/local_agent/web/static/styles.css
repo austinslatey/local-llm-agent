@@ -2295,6 +2295,80 @@ html[data-theme="light"] .context-popover {
   border-top: 1px solid var(--line);
 }
 
+.reels-detect-bar,
+.reels-reoptimize {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.reels-detect-bar .lede,
+.reels-reoptimize p {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+
+.reels-detect-summary,
+.reels-reoptimize,
+.reels-settings-group {
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  padding: 0.75rem 0.85rem;
+  background: var(--bg-soft);
+  display: grid;
+  gap: 0.55rem;
+}
+
+.reels-settings-group h4 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.reels-detect-line {
+  margin: 0;
+  font-weight: 650;
+}
+
+.reels-field-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.reels-model-status {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.reels-model-status[data-state="ready"] {
+  color: var(--ok);
+}
+
+.reels-model-status[data-state="loading"] {
+  color: var(--accent-2);
+}
+
+.reels-model-status[data-state="not_found"] {
+  color: var(--danger);
+}
+
+.reels-model-status[data-state="fallback"] {
+  color: var(--warn);
+}
+
+.reels-ref-group .image-dropzone {
+  min-height: 7.5rem;
+}
+
+.reels-reoptimize {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
 .reels-script-summary {
   display: grid;
   gap: 0.4rem;

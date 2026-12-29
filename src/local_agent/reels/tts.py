@@ -125,6 +125,13 @@ class NativeOSTTSEngine:
                     VoiceInfo(id=f"say:{name}", name=name, engine=self.id, local=True)
                     for name in installed
                 ]
+        if backend == "espeak":
+            installed = _list_espeak_voices()
+            if installed:
+                return [
+                    VoiceInfo(id=f"native:{voice_id}", name=name, engine=self.id, local=True)
+                    for voice_id, name in installed
+                ]
         labels = {
             "sapi": "Windows SAPI",
             "say": "macOS say",
@@ -251,7 +258,7 @@ def select_tts_engine(voice: str = "auto") -> TTSEngine:
         piper = engines["piper"]
         if piper.available():
             return piper
-    if requested.startswith(("sapi:", "say:", "native:")) or requested in {"sapi", "say", "native"}:
+    if requested.startswith(("sapi:", "say:", "native:", "espeak:")) or requested in {"sapi", "say", "native", "espeak"}:
         native = engines["native"]
         if native.available():
             return native
@@ -449,10 +456,10 @@ def _resolve_voice(voice: str, engine: TTSEngine) -> str:
     cleaned = (voice or "auto").strip()
     if cleaned in {"", "auto", engine.id}:
         voices = engine.voices()
-        return voices[0].id if voices else "auto"
+        cleaned = voices[0].id if voices else "auto"
     if cleaned.startswith("edge-tts:"):
         return cleaned.split(":", 1)[1]
-    if cleaned.startswith(("piper:", "sapi:", "say:", "native:")):
+    if cleaned.startswith(("piper:", "sapi:", "say:", "native:", "espeak:")):
         return cleaned.split(":", 1)[1]
     return cleaned
 
@@ -507,9 +514,10 @@ def _espeak_speak(text: str, output_path: Path, voice: str) -> None:
     binary = shutil.which("espeak-ng") or shutil.which("espeak")
     if not binary:
         raise RuntimeError("espeak-ng is not installed.")
+    selected = voice.split(":", 1)[1] if voice.startswith(("native:", "espeak:")) else voice
     command = [binary, "-w", str(output_path)]
-    if voice and voice not in {"auto", "espeak", "native"}:
-        command.extend(["-v", voice])
+    if selected and selected not in {"auto", "espeak", "native"}:
+        command.extend(["-v", selected])
     command.append(text)
     completed = subprocess.run(command, capture_output=True, check=False, **_subprocess_kwargs())
     if completed.returncode != 0 or not output_path.is_file():
@@ -575,6 +583,43 @@ def _list_sapi_voices() -> list[str]:
         seen.add(name.lower())
         names.append(name)
     return names
+
+
+def _list_espeak_voices() -> list[tuple[str, str]]:
+    binary = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not binary:
+        return []
+    completed = subprocess.run(
+        [binary, "--voices"],
+        capture_output=True,
+        check=False,
+        **_subprocess_kwargs(),
+    )
+    if completed.returncode != 0:
+        return []
+    voices: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in (completed.stdout or b"").decode("utf-8", "replace").splitlines():
+        line = raw.strip()
+        if not line or line.lower().startswith("pty"):
+            continue
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        language = parts[1]
+        voice_name = parts[3]
+        if not language.lower().startswith("en"):
+            continue
+        if "mbrola" in language.lower() or "mbrola" in voice_name.lower() or language.lower().startswith("mb/"):
+            continue
+        key = language.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        voices.append((language, voice_name.replace("_", " ")))
+    preferred = ("en-us", "en-gb", "en")
+    voices.sort(key=lambda item: (preferred.index(item[0]) if item[0] in preferred else 50, item[0]))
+    return voices[:16]
 
 
 def _list_macos_voices() -> list[str]:
