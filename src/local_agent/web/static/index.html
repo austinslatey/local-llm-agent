@@ -691,190 +691,59 @@
       </section>
 
       <section id="view-reels" class="view">
-        <aside class="panel reels-controls">
-          <div class="panel-head">
-            <h2>Reels Generator</h2>
-            <span id="reels-pace-badge" class="badge badge-muted">0 words</span>
-          </div>
-          <p class="lede">Write a hook, body, and CTA, pick 15–45 seconds, and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
-          <div id="reels-engine-pills" class="reels-pills"></div>
-          <div class="reels-comfy-actions">
-            <span id="reels-comfy-badge" class="badge badge-muted">ComfyUI checking…</span>
-            <button id="reels-comfy-launch" class="btn btn-secondary" type="button">Launch ComfyUI</button>
-            <button id="reels-comfy-rescan" class="btn btn-ghost" type="button">Rescan Models</button>
-          </div>
-          <label class="stack">
-            <span>Hook</span>
-            <textarea id="reels-hook" rows="3" placeholder="Stop the scroll in the first sentence…"></textarea>
-          </label>
-          <label class="stack">
-            <span>Body</span>
-            <textarea id="reels-body" rows="6" placeholder="Explain the idea in short spoken sentences…"></textarea>
-          </label>
-          <label class="stack">
-            <span>CTA</span>
-            <textarea id="reels-cta" rows="2" placeholder="Tell viewers what to do next…"></textarea>
-          </label>
-          <button id="reels-sample" class="btn btn-ghost" type="button">Insert sample hook structure</button>
-          <section id="reels-frames" class="reels-frames">
-            <div class="panel-head">
-              <h3>Photo frames</h3>
-              <button id="reels-refresh-frames" class="btn btn-ghost" type="button">Refresh frames</button>
+        <div class="reels-shell">
+          <header class="panel reels-toolbar">
+            <div class="reels-toolbar-copy">
+              <h2>Reels Generator</h2>
+              <p class="lede">Write a short script, shape each photo frame, then preview and export a vertical 9:16 MP4 with voiceover, captions, motion, and music.</p>
             </div>
-            <p class="lede">Preview segments to describe each photo frame the reel will generate. Those descriptions drive ComfyUI and kinetic visuals. Copy every frame into an AI prompt, generate or enhance text with your local LLM, or paste improved descriptions back onto the frames.</p>
-            <div class="reels-frame-toolbar">
-              <button id="reels-copy-frames" class="btn btn-secondary" type="button">Copy All Photo Frames</button>
-              <button id="reels-generate-frames" class="btn btn-secondary" type="button">Generate All</button>
-              <button id="reels-enhance-frames" class="btn btn-ghost" type="button">Enhance All</button>
-              <label class="stack reels-frame-purpose">
-                <span>Text type</span>
-                <select id="reels-frame-purpose">
-                  <option value="scene">Scene description</option>
-                  <option value="caption">Caption</option>
-                  <option value="overlay">Overlay text</option>
-                </select>
-              </label>
+            <div class="reels-toolbar-status">
+              <span id="reels-pace-badge" class="badge badge-muted">0 words · ~0s spoken</span>
+              <span id="reels-status-pill" class="badge badge-muted">Idle</span>
+              <div class="reels-status-wrap">
+                <button id="reels-status-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="reels-status-popover">
+                  Engine status
+                </button>
+                <div id="reels-status-popover" class="reels-status-popover" hidden>
+                  <p class="eyebrow-label">Local engines</p>
+                  <div id="reels-engine-pills" class="reels-pills"></div>
+                  <div class="reels-comfy-actions">
+                    <span id="reels-comfy-badge" class="badge badge-muted">ComfyUI checking…</span>
+                    <button id="reels-comfy-launch" class="btn btn-secondary" type="button">Launch ComfyUI</button>
+                    <button id="reels-comfy-rescan" class="btn btn-ghost" type="button">Rescan Models</button>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div id="reels-frame-list" class="reels-frame-list">
-              <div class="empty-state">Frame descriptions appear after Preview Segments.</div>
-            </div>
-            <label class="stack">
-              <span>Paste AI descriptions</span>
-              <textarea id="reels-frame-paste" rows="5" placeholder="Paste Frame 1 / Description lines, a numbered list, or JSON from an AI…"></textarea>
-            </label>
-            <div class="action-row">
-              <button id="reels-apply-frames" class="btn btn-secondary" type="button">Apply pasted descriptions</button>
-            </div>
-          </section>
-          <label class="stack reels-duration">
-            <span>Video length</span>
-            <div class="reels-duration-row">
-              <input id="reels-duration" type="range" min="15" max="45" step="1" value="30" />
-              <strong id="reels-duration-label" class="reels-duration-badge">30 seconds</strong>
-            </div>
-          </label>
-          <div class="reels-options">
-            <label class="stack">
-              <span>Tone / Style</span>
-              <select id="reels-tone">
-                <option value="energetic">Energetic</option>
-                <option value="educational">Educational</option>
-                <option value="storytelling">Storytelling</option>
-                <option value="bold">Bold / Viral</option>
-                <option value="calm">Calm / Aesthetic</option>
-              </select>
-            </label>
-            <label class="stack">
-              <span>Voice Preference</span>
-              <select id="reels-voice">
-                <option value="auto">Auto (local first)</option>
-              </select>
-            </label>
-            <label class="stack">
-              <span>Background Music Mood</span>
-              <select id="reels-music">
-                <option value="upbeat">Upbeat</option>
-                <option value="lofi">Lo-Fi Chill</option>
-                <option value="cinematic">Cinematic</option>
-                <option value="hype">Hype</option>
-                <option value="none">None</option>
-              </select>
-            </label>
-            <label class="stack">
-              <span>Visual Engine</span>
-              <select id="reels-visual">
-                <option value="auto">Auto (ComfyUI → Kinetic)</option>
-                <option value="comfyui">ComfyUI (Local GPU)</option>
-                <option value="kinetic">Kinetic Motion (Offline)</option>
-              </select>
-            </label>
-            <label class="stack">
-              <span>ComfyUI Model</span>
-              <select id="reels-comfy-model">
-                <option value="">Auto checkpoint</option>
-              </select>
-            </label>
-          </div>
-          <div id="reels-comfy-panel" class="reels-comfy-panel">
-            <p class="lede">ComfyUI (Local GPU) generates 9:16 scenes with your installed models. Upload screenshots to restyle them across beats, or leave them empty to create visuals from scratch. Kinetic Motion can also use screenshots as 9:16 backgrounds.</p>
-            <p id="reels-companion-summary" class="lede">Companion CLIP / VAE are paired automatically for the selected diffusion model.</p>
-            <div class="reels-options">
-              <label class="stack">
-                <span>LoRA</span>
-                <select id="reels-lora">
-                  <option value="">None</option>
-                </select>
-              </label>
-              <label class="stack">
-                <span>LoRA strength <strong id="reels-lora-strength-value">0.80</strong></span>
-                <input id="reels-lora-strength" type="range" min="0" max="2" step="0.05" value="0.8" />
-              </label>
-              <label class="stack">
-                <span>Text encoder</span>
-                <select id="reels-clip">
-                  <option value="">Auto</option>
-                </select>
-              </label>
-              <label class="stack">
-                <span>VAE</span>
-                <select id="reels-vae">
-                  <option value="">Auto</option>
-                </select>
-              </label>
-            </div>
-            <label class="stack">
-              <span>Visual Style / Edit Direction</span>
-              <input id="reels-visual-style" type="text" placeholder="cinematic neon cyberpunk UI showcase, clean studio lighting…" />
-            </label>
-            <div id="reels-ref-dropzone" class="image-dropzone" tabindex="0">
-              <strong>Reference Screenshots</strong>
-              <p>Drop or click to upload one or more screenshots. The model transforms them across reel scenes. Leave empty to generate from the script.</p>
-            </div>
-            <div id="reels-ref-thumbs" class="reels-ref-thumbs" hidden></div>
-            <div id="reels-denoise-row" class="reels-denoise-row" hidden>
-              <label>
-                <span>Transformation strength</span>
-                <input id="reels-denoise" type="range" min="0.2" max="0.95" step="0.05" value="0.6" />
-                <strong id="reels-denoise-value">0.60 · Balanced restyle</strong>
-              </label>
-              <p class="lede">Subtle stylize keeps the screenshot readable. Heavy reimagine rebuilds the scene around it.</p>
-            </div>
-            <input id="reels-ref-input" type="file" accept="image/*" multiple hidden />
-          </div>
-          <label class="stack reels-llm-field">
-            <span>Local LLM (Prompt Enhancer)</span>
-            <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
-              <option value="auto">Auto (active local LLM)</option>
-              <option value="off">Off (use script as-is)</option>
-            </select>
-            <small class="lede">Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.</small>
-          </label>
-          <div class="action-row">
-            <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
-            <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
-          </div>
-          <p id="reels-error" class="lede reels-error" hidden></p>
-          <p id="reels-note" class="lede reels-note" hidden></p>
-          <details id="reels-models-drawer" class="reels-models-drawer">
-            <summary>Voices &amp; Visual Models (Fitted to Your Hardware)</summary>
-            <p id="reels-hardware-summary" class="lede">Detecting GPU, VRAM, and RAM…</p>
-            <h3>Piper neural voices</h3>
-            <div id="reels-voice-recs" class="reels-recs"></div>
-            <h3>Visual models</h3>
-            <div id="reels-visual-recs" class="reels-recs"></div>
-          </details>
-        </aside>
-        <section class="panel reels-stage">
-          <div class="panel-head">
-            <h2>Preview</h2>
-            <span id="reels-status-pill" class="badge badge-muted">Idle</span>
-          </div>
-          <div id="reels-progress-card" class="reels-progress-card" hidden>
+          </header>
+
+          <nav id="reels-stepper" class="reels-stepper" aria-label="Reel workflow">
+            <button class="reels-step is-current" type="button" data-reels-step="script" aria-current="step">
+              <span class="reels-step-index">1</span>
+              <span>Script</span>
+            </button>
+            <button class="reels-step" type="button" data-reels-step="frames">
+              <span class="reels-step-index">2</span>
+              <span>Frames</span>
+            </button>
+            <button class="reels-step" type="button" data-reels-step="visuals">
+              <span class="reels-step-index">3</span>
+              <span>Visuals &amp; Timing</span>
+            </button>
+            <button class="reels-step" type="button" data-reels-step="preview">
+              <span class="reels-step-index">4</span>
+              <span>Preview &amp; Render</span>
+            </button>
+          </nav>
+
+          <div id="reels-progress-card" class="reels-progress-card reels-global-progress" hidden>
             <div class="reels-progress-head">
               <strong id="reels-progress-label">Starting…</strong>
               <span id="reels-progress-pct">0%</span>
             </div>
-            <div class="reels-progress-bar"><i id="reels-progress-fill"></i></div>
+            <div class="reels-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="reels-progress-meter">
+              <i id="reels-progress-fill"></i>
+            </div>
             <ol id="reels-steps" class="reels-steps">
               <li data-step="planning">Structuring script &amp; hook</li>
               <li data-step="voiceover">Generating voiceover</li>
@@ -883,31 +752,277 @@
               <li data-step="rendering">Rendering .mp4</li>
             </ol>
           </div>
-          <div class="reels-preview-wrap">
-            <div id="reels-preview-empty" class="empty-state">Your vertical preview appears here after Generate Reel.</div>
-            <video id="reels-player" class="reels-player" controls playsinline hidden></video>
+
+          <p id="reels-error" class="lede reels-error" hidden></p>
+          <p id="reels-note" class="lede reels-note" hidden></p>
+
+          <div id="reels-workspace" class="reels-workspace" data-active-step="script">
+            <aside class="panel reels-controls reels-zone" data-reels-zone="script">
+              <section id="reels-script-card" class="reels-script-card">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow-label">Step 1</p>
+                    <h3>Script</h3>
+                  </div>
+                  <button id="reels-edit-script" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="reels-script-editor">Edit Script</button>
+                </div>
+                <div id="reels-script-summary" class="reels-script-summary">
+                  <p id="reels-script-hook-preview" class="reels-script-line"><strong>Hook</strong> <span>Add a hook that stops the scroll.</span></p>
+                  <p id="reels-script-body-preview" class="reels-script-line"><strong>Body</strong> <span>Add the spoken body.</span></p>
+                  <p id="reels-script-cta-preview" class="reels-script-line"><strong>CTA</strong> <span>Add a closing call to action.</span></p>
+                </div>
+                <div id="reels-script-editor" class="reels-script-editor" hidden>
+                  <label class="stack">
+                    <span>Hook</span>
+                    <textarea id="reels-hook" rows="3" placeholder="Stop the scroll in the first sentence…"></textarea>
+                  </label>
+                  <label class="stack">
+                    <span>Body</span>
+                    <textarea id="reels-body" rows="5" placeholder="Explain the idea in short spoken sentences…"></textarea>
+                  </label>
+                  <label class="stack">
+                    <span>CTA</span>
+                    <textarea id="reels-cta" rows="2" placeholder="Tell viewers what to do next…"></textarea>
+                  </label>
+                </div>
+                <div class="action-row reels-script-actions">
+                  <button id="reels-generate-frames-from-script" class="btn btn-primary" type="button">Generate Frames from Script</button>
+                  <button id="reels-preview-plan" class="btn btn-secondary" type="button">Preview Segments</button>
+                  <button id="reels-sample" class="btn btn-ghost" type="button">Insert sample hook structure</button>
+                </div>
+              </section>
+
+              <section id="reels-visuals-section" class="reels-visuals-section" data-reels-zone="visuals">
+                <div class="panel-head">
+                  <div>
+                    <p class="eyebrow-label">Step 3</p>
+                    <h3>Visuals &amp; Timing</h3>
+                  </div>
+                </div>
+                <label class="stack reels-duration">
+                  <span>Video length</span>
+                  <div class="reels-duration-row">
+                    <input id="reels-duration" type="range" min="15" max="45" step="1" value="30" />
+                    <strong id="reels-duration-label" class="reels-duration-badge">30 seconds</strong>
+                  </div>
+                </label>
+                <div class="reels-options">
+                  <label class="stack">
+                    <span>Tone / Style</span>
+                    <select id="reels-tone">
+                      <option value="energetic">Energetic</option>
+                      <option value="educational">Educational</option>
+                      <option value="storytelling">Storytelling</option>
+                      <option value="bold">Bold / Viral</option>
+                      <option value="calm">Calm / Aesthetic</option>
+                    </select>
+                  </label>
+                  <label class="stack">
+                    <span>Voice Preference</span>
+                    <select id="reels-voice">
+                      <option value="auto">Auto (local first)</option>
+                    </select>
+                  </label>
+                  <label class="stack">
+                    <span>Background Music Mood</span>
+                    <select id="reels-music">
+                      <option value="upbeat">Upbeat</option>
+                      <option value="lofi">Lo-Fi Chill</option>
+                      <option value="cinematic">Cinematic</option>
+                      <option value="hype">Hype</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                  <label class="stack">
+                    <span>Visual Engine</span>
+                    <select id="reels-visual">
+                      <option value="auto">Auto (ComfyUI → Kinetic)</option>
+                      <option value="comfyui">ComfyUI (Local GPU)</option>
+                      <option value="kinetic">Kinetic Motion (Offline)</option>
+                    </select>
+                  </label>
+                  <label class="stack">
+                    <span>ComfyUI Model</span>
+                    <select id="reels-comfy-model">
+                      <option value="">Auto checkpoint</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="reels-comfy-panel" class="reels-comfy-panel">
+                  <p class="lede">ComfyUI (Local GPU) generates 9:16 scenes with your installed models. Upload screenshots to restyle them across beats, or leave them empty to create visuals from scratch. Kinetic Motion can also use screenshots as 9:16 backgrounds.</p>
+                  <p id="reels-companion-summary" class="lede">Companion CLIP / VAE are paired automatically for the selected diffusion model.</p>
+                  <div class="reels-options">
+                    <label class="stack">
+                      <span>LoRA</span>
+                      <select id="reels-lora">
+                        <option value="">None</option>
+                      </select>
+                    </label>
+                    <label class="stack">
+                      <span>LoRA strength <strong id="reels-lora-strength-value">0.80</strong></span>
+                      <input id="reels-lora-strength" type="range" min="0" max="2" step="0.05" value="0.8" />
+                    </label>
+                    <label class="stack">
+                      <span>Text encoder</span>
+                      <select id="reels-clip">
+                        <option value="">Auto</option>
+                      </select>
+                    </label>
+                    <label class="stack">
+                      <span>VAE</span>
+                      <select id="reels-vae">
+                        <option value="">Auto</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="stack">
+                    <span>Visual Style / Edit Direction</span>
+                    <input id="reels-visual-style" type="text" placeholder="cinematic neon cyberpunk UI showcase, clean studio lighting…" />
+                  </label>
+                  <div id="reels-ref-dropzone" class="image-dropzone" tabindex="0">
+                    <strong>Reference Screenshots</strong>
+                    <p>Drop or click to upload one or more screenshots. The model transforms them across reel scenes. Leave empty to generate from the script.</p>
+                  </div>
+                  <div id="reels-ref-thumbs" class="reels-ref-thumbs" hidden></div>
+                  <div id="reels-denoise-row" class="reels-denoise-row" hidden>
+                    <label>
+                      <span>Transformation strength</span>
+                      <input id="reels-denoise" type="range" min="0.2" max="0.95" step="0.05" value="0.6" />
+                      <strong id="reels-denoise-value">0.60 · Balanced restyle</strong>
+                    </label>
+                    <p class="lede">Subtle stylize keeps the screenshot readable. Heavy reimagine rebuilds the scene around it.</p>
+                  </div>
+                  <input id="reels-ref-input" type="file" accept="image/*" multiple hidden />
+                </div>
+                <label class="stack reels-llm-field">
+                  <span>Local LLM (Prompt Enhancer)</span>
+                  <select id="reels-llm-model" title="Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.">
+                    <option value="auto">Auto (active local LLM)</option>
+                    <option value="off">Off (use script as-is)</option>
+                  </select>
+                  <small class="lede">Your local LLM expands each beat into rich ComfyUI visual prompts; ComfyUI renders the 9:16 scenes.</small>
+                </label>
+                <div class="action-row">
+                  <button class="btn btn-primary reels-generate" type="button" data-reels-generate>Generate Reel</button>
+                </div>
+                <details id="reels-models-drawer" class="reels-models-drawer">
+                  <summary>Voices &amp; Visual Models (Fitted to Your Hardware)</summary>
+                  <p id="reels-hardware-summary" class="lede">Detecting GPU, VRAM, and RAM…</p>
+                  <h3>Piper neural voices</h3>
+                  <div id="reels-voice-recs" class="reels-recs"></div>
+                  <h3>Visual models</h3>
+                  <div id="reels-visual-recs" class="reels-recs"></div>
+                </details>
+              </section>
+            </aside>
+
+            <section id="reels-frames" class="panel reels-frames reels-zone" data-reels-zone="frames">
+              <div class="panel-head reels-frames-head">
+                <div>
+                  <p class="eyebrow-label">Step 2</p>
+                  <h3>Photo frames</h3>
+                </div>
+                <div class="reels-frame-toolbar">
+                  <button id="reels-generate-frames" class="btn btn-secondary" type="button">Generate All</button>
+                  <button id="reels-enhance-frames" class="btn btn-ghost" type="button">Enhance All</button>
+                  <button id="reels-refresh-frames" class="btn btn-ghost" type="button">Refresh frames</button>
+                </div>
+              </div>
+              <p class="lede">Each card is one 9:16 photo frame. Descriptions drive ComfyUI and kinetic visuals. Copy every frame into an AI prompt, generate or enhance text with your local LLM, or paste improved descriptions back onto the frames.</p>
+              <div class="reels-frame-toolbar reels-frame-toolbar-secondary">
+                <button id="reels-copy-frames" class="btn btn-secondary" type="button">Copy All Photo Frames</button>
+                <label class="stack reels-frame-purpose">
+                  <span>Text type</span>
+                  <select id="reels-frame-purpose">
+                    <option value="scene">Scene description</option>
+                    <option value="caption">Caption</option>
+                    <option value="overlay">Overlay text</option>
+                  </select>
+                </label>
+              </div>
+              <div id="reels-frame-overview" class="reels-frame-overview" hidden>
+                <span class="reels-overview-label">Frames</span>
+                <div id="reels-frame-overview-strip" class="reels-frame-overview-strip" role="tablist" aria-label="Jump to a photo frame"></div>
+              </div>
+              <div id="reels-bulk-bar" class="reels-bulk-bar" hidden>
+                <span id="reels-bulk-count">0 selected</span>
+                <button id="reels-bulk-generate" class="btn btn-secondary" type="button">Generate selected</button>
+                <button id="reels-bulk-enhance" class="btn btn-ghost" type="button">Enhance selected</button>
+                <button id="reels-bulk-delete" class="btn btn-ghost" type="button">Delete selected</button>
+                <button id="reels-bulk-clear" class="btn btn-ghost" type="button">Clear selection</button>
+              </div>
+              <div class="reels-frames-layout">
+                <div id="reels-frame-list" class="reels-frame-list">
+                  <div class="empty-state">Frame descriptions appear after Preview Segments.</div>
+                </div>
+                <aside id="reels-frame-detail" class="reels-frame-detail" hidden>
+                  <div class="panel-head">
+                    <h3 id="reels-frame-detail-title">Frame</h3>
+                    <button id="reels-frame-detail-close" class="btn btn-ghost" type="button">Close</button>
+                  </div>
+                  <p id="reels-frame-detail-spoken" class="lede"></p>
+                  <label class="stack">
+                    <span>Photo frame description</span>
+                    <textarea id="reels-frame-detail-text" rows="6" placeholder="Describe the 9:16 photo for this beat…"></textarea>
+                  </label>
+                  <p id="reels-frame-detail-planner" class="lede"></p>
+                  <div class="reels-frame-actions">
+                    <button id="reels-frame-detail-generate" class="btn btn-secondary" type="button">Generate</button>
+                    <button id="reels-frame-detail-enhance" class="btn btn-ghost" type="button">Enhance</button>
+                  </div>
+                </aside>
+              </div>
+              <label class="stack">
+                <span>Paste AI descriptions</span>
+                <textarea id="reels-frame-paste" rows="4" placeholder="Paste Frame 1 / Description lines, a numbered list, or JSON from an AI…"></textarea>
+              </label>
+              <div class="action-row">
+                <button id="reels-apply-frames" class="btn btn-secondary" type="button">Apply pasted descriptions</button>
+              </div>
+            </section>
+
+            <section class="panel reels-stage reels-zone" data-reels-zone="preview">
+              <div class="panel-head">
+                <div>
+                  <p class="eyebrow-label">Step 4</p>
+                  <h2>Preview</h2>
+                </div>
+                <button id="reels-generate" class="btn btn-primary reels-generate" type="button">Generate Reel</button>
+              </div>
+              <div class="reels-preview-wrap">
+                <div id="reels-preview-empty" class="empty-state">Your vertical preview appears here after Generate Reel.</div>
+                <video id="reels-player" class="reels-player" controls playsinline hidden></video>
+              </div>
+              <div id="reels-result-actions" class="action-row reels-result-actions" hidden>
+                <button id="reels-download" class="btn btn-primary reels-download-primary" type="button">Download .mp4</button>
+                <button id="reels-open-folder" class="btn btn-secondary" type="button" hidden>Open Folder</button>
+                <span id="reels-save-status" class="lede reels-save-status" hidden></span>
+                <span id="reels-meta-pill" class="badge badge-muted"></span>
+              </div>
+              <div id="reels-timeline" class="reels-timeline" hidden>
+                <div class="panel-head">
+                  <h3>Timeline</h3>
+                </div>
+                <div id="reels-timeline-track" class="reels-timeline-track"></div>
+              </div>
+              <details id="reels-plan-details" class="reels-plan-details" hidden>
+                <summary class="reels-plan-summary">
+                  <h3>Timed Segments &amp; Captions</h3>
+                  <button id="reels-copy-plan" class="btn btn-ghost" type="button">Copy Segments &amp; Captions</button>
+                </summary>
+                <div id="reels-plan-body"></div>
+              </details>
+            </section>
           </div>
-          <div id="reels-result-actions" class="action-row" hidden>
-            <button id="reels-download" class="btn btn-primary" type="button">Download .mp4</button>
-            <button id="reels-open-folder" class="btn btn-secondary" type="button" hidden>Open Folder</button>
-            <span id="reels-save-status" class="lede reels-save-status" hidden></span>
-            <span id="reels-meta-pill" class="badge badge-muted"></span>
-          </div>
-          <details id="reels-plan-details" class="reels-plan-details" hidden>
-            <summary class="reels-plan-summary">
-              <h3>Timed Segments &amp; Captions</h3>
-              <button id="reels-copy-plan" class="btn btn-ghost" type="button">Copy Segments &amp; Captions</button>
-            </summary>
-            <div id="reels-plan-body"></div>
-          </details>
-          <div class="reels-history">
+
+          <section class="panel reels-history">
             <div class="panel-head">
               <h3>Recent Reels</h3>
               <button id="reels-clear-history" class="btn btn-ghost" type="button">Clear all</button>
             </div>
             <div id="reels-history-strip" class="reels-history-strip empty-state">No reels yet.</div>
-          </div>
-        </section>
+          </section>
+        </div>
       </section>
     </main>
     <script src="/static/app.js"></script>

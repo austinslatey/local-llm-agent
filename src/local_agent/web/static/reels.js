@@ -12,6 +12,9 @@
     cta: "Save this and try it before lunch.",
   };
 
+  const STEPS = ["script", "frames", "visuals", "preview"];
+  const SPEAKING_WPS = 2.5;
+
   function sectionValue(id) {
     return ($(id) && $(id).value ? $(id).value : "").trim();
   }
@@ -33,19 +36,68 @@
     writingFrames: false,
     references: [],
     frameDescriptions: [],
+    selectedFrame: 0,
+    selectedFrames: new Set(),
+    expandedFrames: new Set(),
+    generatingFrames: new Set(),
+    currentStep: "script",
+    completedSteps: new Set(["script"]),
+    scriptOpen: false,
   };
 
   function words(text) {
     return (text || "").trim().split(/\s+/).filter(Boolean);
   }
 
+  function estimatedSpokenSeconds(count) {
+    if (!count) return 0;
+    return Math.max(1, Math.round(count / SPEAKING_WPS));
+  }
+
+  function truncate(text, limit) {
+    const value = String(text || "").trim();
+    if (value.length <= limit) return value;
+    return `${value.slice(0, limit - 1).trim()}…`;
+  }
+
   function updatePace() {
     const count = words(combinedScript()).length;
     const seconds = Number($("reels-duration").value || 30);
-    const pace = seconds ? (count / seconds).toFixed(1) : "0.0";
-    $("reels-pace-badge").textContent = `${count} words · ${pace} w/s`;
+    const spoken = estimatedSpokenSeconds(count);
+    $("reels-pace-badge").textContent = `${count} words · ~${spoken}s spoken`;
     $("reels-duration-label").textContent = `${seconds} seconds`;
     $("reels-sample").hidden = Boolean(combinedScript());
+    updateScriptSummary();
+    refreshStepper();
+  }
+
+  function updateScriptSummary() {
+    const hook = sectionValue("reels-hook");
+    const body = sectionValue("reels-body");
+    const cta = sectionValue("reels-cta");
+    const setLine = (id, fallback, value) => {
+      const node = $(id);
+      if (!node) return;
+      const span = node.querySelector("span");
+      if (span) span.textContent = value ? truncate(value, 110) : fallback;
+    };
+    setLine("reels-script-hook-preview", "Add a hook that stops the scroll.", hook);
+    setLine("reels-script-body-preview", "Add the spoken body.", body);
+    setLine("reels-script-cta-preview", "Add a closing call to action.", cta);
+  }
+
+  function setScriptOpen(open) {
+    state.scriptOpen = Boolean(open);
+    const editor = $("reels-script-editor");
+    const summary = $("reels-script-summary");
+    const button = $("reels-edit-script");
+    if (editor) editor.hidden = !state.scriptOpen;
+    if (summary) summary.hidden = state.scriptOpen;
+    if (button) {
+      button.setAttribute("aria-expanded", state.scriptOpen ? "true" : "false");
+      button.textContent = state.scriptOpen ? "Done editing" : "Edit Script";
+    }
+    if (state.scriptOpen && $("reels-hook")) $("reels-hook").focus();
   }
 
   function showError(message) {
@@ -148,13 +200,15 @@
     }));
   }
 
-  function applyFrameDescriptions(descriptions) {
+  function applyFrameDescriptions(descriptions, overwriteEmpty = false) {
     const fields = [...document.querySelectorAll("[data-frame-description]")];
     fields.forEach((field, index) => {
       const value = descriptions[index];
-      if (typeof value === "string" && value.trim()) field.value = value.trim();
+      if (typeof value !== "string") return;
+      if (overwriteEmpty || value.trim()) field.value = value.trim();
     });
     state.frameDescriptions = collectFrameDescriptions();
+    renderFrameEditors(state.plan);
   }
 
   function llmSelection() {
@@ -174,6 +228,11 @@
       "reels-enhance-frames",
       "reels-apply-frames",
       "reels-refresh-frames",
+      "reels-bulk-generate",
+      "reels-bulk-enhance",
+      "reels-bulk-delete",
+      "reels-frame-detail-generate",
+      "reels-frame-detail-enhance",
     ].forEach((id) => {
       if ($(id)) $(id).disabled = busy;
     });
@@ -244,6 +303,19 @@
       badge.className = live ? "badge badge-ok" : "badge badge-muted";
       badge.textContent = live ? "Running" : "Stopped";
     }
+    updateStatusToggle(payload, tts, comfy);
+  }
+
+  function updateStatusToggle(payload, tts, comfy) {
+    const toggle = $("reels-status-toggle");
+    if (!toggle) return;
+    const bits = [
+      payload.llm_available ? "LLM" : "No LLM",
+      comfy && comfy.available ? "ComfyUI" : "Kinetic",
+      payload.ffmpeg_available ? "FFmpeg" : "No FFmpeg",
+      tts ? "Voice" : "Silent",
+    ];
+    toggle.textContent = bits.join(" · ");
   }
 
   function fillLlmModels(models) {
@@ -574,41 +646,252 @@
     return copied;
   }
 
+  function frameStatus(index, description) {
+    if (state.generatingFrames.has(index) || (state.generating && state.writingFrames === false && $("reels-status-pill") && /visual/i.test($("reels-status-pill").textContent))) {
+      if (state.generatingFrames.has(index)) return "generating";
+    }
+    if (state.generatingFrames.has(index)) return "generating";
+    return description ? "ready" : "empty";
+  }
+
+  function frameThumbUrl(index) {
+    if (!state.jobId) return "";
+    return `/api/reels/jobs/${encodeURIComponent(state.jobId)}/frames/${index}?t=${Date.now()}`;
+  }
+
+  function renderOverview(segments) {
+    const wrap = $("reels-frame-overview");
+    const strip = $("reels-frame-overview-strip");
+    if (!wrap || !strip) return;
+    wrap.hidden = !segments.length;
+    strip.innerHTML = "";
+    segments.forEach((segment, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "reels-overview-chip";
+      button.dataset.jumpFrame = String(index);
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", index === state.selectedFrame ? "true" : "false");
+      button.title = segment.is_hook ? "Hook" : `Beat ${segment.index}`;
+      if (index === state.selectedFrame) button.classList.add("is-active");
+      if (state.selectedFrames.has(index)) button.classList.add("is-checked");
+      const status = frameStatus(index, (state.frameDescriptions[index] || "").trim());
+      button.dataset.status = status;
+      button.textContent = String(index + 1);
+      button.addEventListener("click", () => jumpToFrame(index));
+      strip.appendChild(button);
+    });
+  }
+
+  function updateBulkBar() {
+    const bar = $("reels-bulk-bar");
+    const count = $("reels-bulk-count");
+    if (!bar) return;
+    bar.hidden = state.selectedFrames.size === 0;
+    if (count) count.textContent = `${state.selectedFrames.size} selected`;
+  }
+
+  function jumpToFrame(index) {
+    state.selectedFrame = index;
+    renderFrameEditors(state.plan);
+    const card = document.querySelector(`[data-frame-card="${index}"]`);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      card.focus();
+    }
+    openFrameDetail(index);
+  }
+
+  function openFrameDetail(index) {
+    const segments = (state.plan && state.plan.segments) || [];
+    const segment = segments[index];
+    const detail = $("reels-frame-detail");
+    if (!segment || !detail) return;
+    state.selectedFrame = index;
+    detail.hidden = false;
+    $("reels-frame-detail-title").textContent = `${segment.is_hook ? "Hook" : `Beat ${segment.index}`} · Photo frame description ${index + 1}`;
+    $("reels-frame-detail-spoken").textContent = segment.text || "";
+    $("reels-frame-detail-planner").textContent = segment.visual_prompt ? `Planner visual: ${segment.visual_prompt}` : "";
+    const field = document.querySelector(`[data-frame-description="${index}"]`);
+    $("reels-frame-detail-text").value = field ? field.value : state.frameDescriptions[index] || "";
+    document.querySelectorAll("[data-frame-card]").forEach((card) => {
+      card.classList.toggle("is-selected", Number(card.dataset.frameCard) === index);
+    });
+    document.querySelectorAll("[data-jump-frame]").forEach((chip) => {
+      const active = Number(chip.dataset.jumpFrame) === index;
+      chip.classList.toggle("is-active", active);
+      chip.setAttribute("aria-selected", active ? "true" : "false");
+    });
+  }
+
+  function closeFrameDetail() {
+    const detail = $("reels-frame-detail");
+    if (detail) detail.hidden = true;
+  }
+
+  function syncDetailToField() {
+    const index = state.selectedFrame;
+    const field = document.querySelector(`[data-frame-description="${index}"]`);
+    const editor = $("reels-frame-detail-text");
+    if (!field || !editor) return;
+    field.value = editor.value;
+    state.frameDescriptions = collectFrameDescriptions();
+    const card = document.querySelector(`[data-frame-card="${index}"] .reels-frame-desc`);
+    if (card) {
+      const text = editor.value.trim();
+      card.textContent = text || "No description yet.";
+      card.classList.toggle("is-empty", !text);
+    }
+    const status = document.querySelector(`[data-frame-card="${index}"] .reels-frame-status`);
+    if (status) {
+      const next = frameStatus(index, editor.value.trim());
+      status.dataset.status = next;
+      status.textContent = next;
+    }
+  }
+
   function renderFrameEditors(plan) {
     const root = $("reels-frame-list");
     if (!root) return;
-    const segments = plan.segments || [];
+    const segments = (plan && plan.segments) || [];
     if (!segments.length) {
       root.innerHTML = `<div class="empty-state">Frame descriptions appear after Preview Segments.</div>`;
+      renderOverview([]);
+      closeFrameDetail();
+      updateBulkBar();
       return;
     }
     const previous = collectFrameDescriptions();
+    if (previous.length) state.frameDescriptions = previous;
     root.innerHTML = "";
+    const grid = document.createElement("div");
+    grid.className = "reels-frame-grid";
+    const hidden = document.createElement("div");
+    hidden.className = "reels-frame-hidden-fields";
+    hidden.hidden = true;
     segments.forEach((segment, index) => {
+      const saved = previous[index] || state.frameDescriptions[index] || "";
+      const field = document.createElement("textarea");
+      field.dataset.frameDescription = String(index);
+      field.value = saved;
+      field.setAttribute("aria-hidden", "true");
+      hidden.appendChild(field);
+
+      const description = saved.trim();
+      const status = frameStatus(index, description);
+      const expanded = state.expandedFrames.has(index);
       const card = document.createElement("article");
       card.className = "reels-frame-card";
-      const saved = previous[index] || state.frameDescriptions[index] || "";
-      const suggested = saved || "";
-      card.innerHTML = `<strong>${segment.is_hook ? "Hook" : `Beat ${segment.index}`} · photo frame ${index + 1}</strong>
-        <p class="lede">${escapeHtml(segment.text)}</p>
-        <label class="stack">
-          <span>Photo frame description</span>
-          <textarea data-frame-description="${index}" rows="3" placeholder="Describe the 9:16 photo for this beat…">${escapeHtml(suggested)}</textarea>
-        </label>
+      card.dataset.frameCard = String(index);
+      card.tabIndex = 0;
+      if (index === state.selectedFrame) card.classList.add("is-selected");
+      if (state.selectedFrames.has(index)) card.classList.add("is-checked");
+      const title = segment.is_hook ? "Hook" : `Beat ${segment.index}`;
+      const thumb = frameThumbUrl(segment.index ?? index);
+      card.innerHTML = `
+        <header class="reels-frame-card-head">
+          <label class="reels-frame-check">
+            <input type="checkbox" data-select-frame="${index}" ${state.selectedFrames.has(index) ? "checked" : ""} />
+            <span class="sr-only">Select frame ${index + 1}</span>
+          </label>
+          <strong>${escapeHtml(title)}</strong>
+          <span class="reels-frame-status" data-status="${status}">${status}</span>
+        </header>
+        <div class="reels-frame-thumb" aria-hidden="true">
+          ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" onerror="this.remove()" />` : ""}
+          <span>${index + 1}</span>
+        </div>
+        <p class="lede reels-frame-spoken">${escapeHtml(truncate(segment.text, 72))}</p>
+        <p class="reels-frame-desc ${description ? "" : "is-empty"} ${expanded ? "is-expanded" : ""}">${escapeHtml(description || "No description yet.")}</p>
+        <button type="button" class="btn btn-ghost reels-frame-expand" data-expand-frame="${index}">${expanded ? "Show less" : "Show more"}</button>
         <div class="reels-frame-actions">
           <button type="button" class="btn btn-secondary" data-generate-frame="${index}">Generate</button>
           <button type="button" class="btn btn-ghost" data-enhance-frame="${index}">Enhance</button>
-        </div>
-        <p class="lede">Planner visual: ${escapeHtml(segment.visual_prompt || "")}</p>`;
-      root.appendChild(card);
+          <button type="button" class="btn btn-ghost" data-edit-frame="${index}">Edit</button>
+        </div>`;
+      grid.appendChild(card);
     });
+    root.appendChild(grid);
+    root.appendChild(hidden);
     root.querySelectorAll("[data-generate-frame]").forEach((button) => {
-      button.addEventListener("click", () => writeFrameTexts("generate", Number(button.dataset.generateFrame)));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        writeFrameTexts("generate", Number(button.dataset.generateFrame));
+      });
     });
     root.querySelectorAll("[data-enhance-frame]").forEach((button) => {
-      button.addEventListener("click", () => writeFrameTexts("enhance", Number(button.dataset.enhanceFrame)));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        writeFrameTexts("enhance", Number(button.dataset.enhanceFrame));
+      });
+    });
+    root.querySelectorAll("[data-edit-frame]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        jumpToFrame(Number(button.dataset.editFrame));
+      });
+    });
+    root.querySelectorAll("[data-expand-frame]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const index = Number(button.dataset.expandFrame);
+        if (state.expandedFrames.has(index)) state.expandedFrames.delete(index);
+        else state.expandedFrames.add(index);
+        renderFrameEditors(state.plan);
+      });
+    });
+    root.querySelectorAll("[data-select-frame]").forEach((input) => {
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("change", () => {
+        const index = Number(input.dataset.selectFrame);
+        if (input.checked) state.selectedFrames.add(index);
+        else state.selectedFrames.delete(index);
+        const card = document.querySelector(`[data-frame-card="${index}"]`);
+        if (card) card.classList.toggle("is-checked", input.checked);
+        updateBulkBar();
+        renderOverview(segments);
+      });
+    });
+    root.querySelectorAll("[data-frame-card]").forEach((card) => {
+      card.addEventListener("click", () => jumpToFrame(Number(card.dataset.frameCard)));
+      card.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          jumpToFrame(Number(card.dataset.frameCard));
+        }
+      });
     });
     state.frameDescriptions = collectFrameDescriptions();
+    renderOverview(segments);
+    updateBulkBar();
+    if (!$("reels-frame-detail").hidden) openFrameDetail(Math.min(state.selectedFrame, segments.length - 1));
+    refreshStepper();
+  }
+
+  function renderTimeline(plan) {
+    const wrap = $("reels-timeline");
+    const track = $("reels-timeline-track");
+    if (!wrap || !track) return;
+    const segments = (plan && plan.segments) || [];
+    wrap.hidden = !segments.length;
+    const total = Number((plan && plan.target_duration) || $("reels-duration").value || 30);
+    track.innerHTML = segments
+      .map((segment, index) => {
+        const width = Math.max(8, ((segment.end_sec - segment.start_sec) / total) * 100);
+        const captions = (segment.caption_chunks || []).map((chunk) => chunk.text).join(" · ");
+        return `<button type="button" class="reels-timeline-beat" data-jump-frame="${index}" style="flex-basis:${width}%">
+          <strong>${segment.is_hook ? "Hook" : `Beat ${segment.index}`}</strong>
+          <span>${Number(segment.start_sec).toFixed(1)}–${Number(segment.end_sec).toFixed(1)}s</span>
+          <em>${escapeHtml(truncate(captions || segment.text, 42))}</em>
+        </button>`;
+      })
+      .join("");
+    track.querySelectorAll("[data-jump-frame]").forEach((button) => {
+      button.addEventListener("click", () => {
+        setStep("frames");
+        jumpToFrame(Number(button.dataset.jumpFrame));
+      });
+    });
   }
 
   function renderPlan(plan) {
@@ -630,6 +913,12 @@
     details.hidden = !(plan.segments || []).length;
     details.open = false;
     renderFrameEditors(plan);
+    renderTimeline(plan);
+    if ((plan.segments || []).length) {
+      state.completedSteps.add("script");
+      state.completedSteps.add("frames");
+    }
+    refreshStepper();
   }
 
   function setProgress(job) {
@@ -637,6 +926,8 @@
     $("reels-progress-label").textContent = job.stage_message || job.status;
     $("reels-progress-pct").textContent = `${job.progress || 0}%`;
     $("reels-progress-fill").style.width = `${job.progress || 0}%`;
+    const meter = $("reels-progress-meter");
+    if (meter) meter.setAttribute("aria-valuenow", String(job.progress || 0));
     $("reels-status-pill").textContent = job.status;
     const order = ["planning", "voiceover", "visuals", "music", "rendering", "done"];
     const current = order.indexOf(job.status);
@@ -645,6 +936,13 @@
       item.classList.toggle("is-active", item.dataset.step === job.status);
       item.classList.toggle("is-done", current > index || job.status === "done");
     }
+    const match = String(job.stage_message || "").match(/scene\s+(\d+)\s*\/\s*(\d+)/i);
+    state.generatingFrames = new Set();
+    if (job.status === "visuals" && match) {
+      const currentScene = Number(match[1]) - 1;
+      if (currentScene >= 0) state.generatingFrames.add(currentScene);
+    }
+    if (state.plan) renderFrameEditors(state.plan);
   }
 
   function showSaveStatus(message, savedPath) {
@@ -662,6 +960,7 @@
     player.hidden = false;
     $("reels-preview-empty").hidden = true;
     $("reels-result-actions").hidden = false;
+    $("view-reels").classList.add("has-reel");
     showSaveStatus("", null);
     const size = job.file_size_bytes ? `${Math.max(1, Math.round(job.file_size_bytes / 1024))} KB` : "";
     $("reels-meta-pill").textContent = [
@@ -673,7 +972,11 @@
       .filter(Boolean)
       .join(" · ");
     if (job.plan) renderPlan(job.plan);
+    else if (state.plan) renderFrameEditors(state.plan);
     if (job.note) showNote(job.note);
+    state.completedSteps.add("preview");
+    state.completedSteps.add("visuals");
+    setStep("preview");
   }
 
   async function saveReel(jobId) {
@@ -704,15 +1007,33 @@
     strip.className = "reels-history-strip";
     strip.innerHTML = "";
     for (const job of jobs) {
-      const card = document.createElement("div");
+      const card = document.createElement("article");
       card.className = "reels-history-card";
-      card.innerHTML = `<strong>${escapeHtml(job.duration_seconds)}s · ${escapeHtml(job.tone)}</strong><span>${escapeHtml(job.created_at)}</span>`;
+      card.tabIndex = 0;
+      const poster = `/api/reels/jobs/${encodeURIComponent(job.job_id)}/poster`;
+      card.innerHTML = `<div class="reels-history-thumb"><img src="${escapeHtml(poster)}" alt="" /><video muted playsinline preload="metadata" src="${escapeHtml(job.video_url)}"></video></div>
+        <strong>${escapeHtml(job.duration_seconds)}s</strong>
+        <div class="reels-history-tags">
+          <span class="badge badge-muted">${escapeHtml(job.tone || "style")}</span>
+          <span class="badge badge-muted">${escapeHtml(job.music_mood || "music")}</span>
+        </div>
+        <span class="lede">${escapeHtml(job.created_at)}</span>`;
+      const img = card.querySelector("img");
+      img.addEventListener("error", () => {
+        img.hidden = true;
+      });
       card.addEventListener("click", () => showResult(job));
+      card.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          showResult(job);
+        }
+      });
       const actions = document.createElement("div");
       actions.className = "reels-history-actions";
       const download = document.createElement("button");
       download.type = "button";
-      download.className = "btn btn-ghost reels-history-download";
+      download.className = "btn btn-primary reels-history-download";
       download.textContent = "Download";
       download.addEventListener("click", async (event) => {
         event.stopPropagation();
@@ -750,6 +1071,8 @@
     $("reels-plan-details").hidden = true;
     $("reels-plan-details").open = false;
     $("reels-status-pill").textContent = "Idle";
+    $("view-reels").classList.remove("has-reel");
+    if ($("reels-timeline")) $("reels-timeline").hidden = !(state.plan && (state.plan.segments || []).length);
   }
 
   async function deleteReel(jobId) {
@@ -782,14 +1105,16 @@
     setProgress(job);
     if (job.status === "done") {
       state.generating = false;
-      $("reels-generate").disabled = false;
+      state.generatingFrames = new Set();
+      setGenerateDisabled(false);
       showResult(job);
       await refreshHistory();
       return;
     }
     if (job.status === "error") {
       state.generating = false;
-      $("reels-generate").disabled = false;
+      state.generatingFrames = new Set();
+      setGenerateDisabled(false);
       showError(job.error || "Reel generation failed.");
       return;
     }
@@ -803,6 +1128,7 @@
       const payload = await api("/api/reels/plan", { method: "POST", body: JSON.stringify(requestBody()) });
       renderPlan(payload.plan);
       $("reels-status-pill").textContent = payload.plan.planner_source === "local_llm" ? "LLM plan" : "Heuristic plan";
+      setStep("frames");
     } catch (error) {
       showError(error.message);
       throw error;
@@ -833,34 +1159,50 @@
     }
   }
 
-  async function writeFrameTexts(mode, frameIndex) {
+  async function writeFrameTexts(mode, frameIndex, frameIndexes) {
     if (state.writingFrames) return;
     showError("");
     showNote("");
+    const indexes = Array.isArray(frameIndexes)
+      ? frameIndexes
+      : Number.isInteger(frameIndex)
+        ? [frameIndex]
+        : null;
     setFrameWriteBusy(true);
+    if (indexes) indexes.forEach((index) => state.generatingFrames.add(index));
+    else {
+      const count = ((state.plan && state.plan.segments) || []).length;
+      for (let index = 0; index < count; index += 1) state.generatingFrames.add(index);
+    }
+    if (state.plan) renderFrameEditors(state.plan);
     try {
       const frames = await ensurePhotoFrames();
-      const payload = await api("/api/reels/frames/generate", {
-        method: "POST",
-        body: JSON.stringify({
-          frames,
-          mode,
-          purpose: $("reels-frame-purpose") ? $("reels-frame-purpose").value : "scene",
-          frame_index: Number.isInteger(frameIndex) ? frameIndex : null,
-          tone: $("reels-tone").value,
-          visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
-          ...llmSelection(),
-        }),
-      });
-      if (!payload.ok) {
-        throw new Error(payload.hint || payload.error || "No local LLM is running.");
+      const targets = indexes || [null];
+      const written = [];
+      for (const target of targets) {
+        const payload = await api("/api/reels/frames/generate", {
+          method: "POST",
+          body: JSON.stringify({
+            frames,
+            mode,
+            purpose: $("reels-frame-purpose") ? $("reels-frame-purpose").value : "scene",
+            frame_index: Number.isInteger(target) ? target : null,
+            tone: $("reels-tone").value,
+            visual_style: $("reels-visual-style") && $("reels-visual-style").value.trim() ? $("reels-visual-style").value.trim() : null,
+            ...llmSelection(),
+          }),
+        });
+        if (!payload.ok) {
+          throw new Error(payload.hint || payload.error || "No local LLM is running.");
+        }
+        written.push(...(payload.frames || []));
       }
       const next = collectFrameDescriptions();
-      for (const item of payload.frames || []) {
+      for (const item of written) {
         if (typeof item.index === "number" && item.description) next[item.index] = item.description;
       }
       applyFrameDescriptions(next);
-      const count = (payload.frames || []).length;
+      const count = written.length;
       showNote(
         mode === "enhance"
           ? `Enhanced ${count} photo frame${count === 1 ? "" : "s"} with the local LLM.`
@@ -869,7 +1211,9 @@
     } catch (error) {
       showError(error.message);
     } finally {
+      state.generatingFrames = new Set();
       setFrameWriteBusy(false);
+      if (state.plan) renderFrameEditors(state.plan);
     }
   }
 
@@ -891,6 +1235,22 @@
     }
   }
 
+  function deleteSelectedFrames() {
+    if (!state.selectedFrames.size) return;
+    const next = collectFrameDescriptions();
+    for (const index of state.selectedFrames) next[index] = "";
+    state.selectedFrames = new Set();
+    applyFrameDescriptions(next, true);
+    showNote("Cleared descriptions on the selected frames.");
+  }
+
+  function setGenerateDisabled(disabled) {
+    if ($("reels-generate")) $("reels-generate").disabled = disabled;
+    document.querySelectorAll("[data-reels-generate]").forEach((button) => {
+      button.disabled = disabled;
+    });
+  }
+
   async function generate() {
     if (state.generating) return;
     showError("");
@@ -898,23 +1258,76 @@
     try {
       const body = requestBody();
       state.generating = true;
-      $("reels-generate").disabled = true;
+      setGenerateDisabled(true);
       $("reels-player").hidden = true;
       $("reels-preview-empty").hidden = false;
       $("reels-result-actions").hidden = true;
+      $("view-reels").classList.remove("has-reel");
+      setStep("preview");
       const job = await api("/api/reels/generate", { method: "POST", body: JSON.stringify(body) });
       state.jobId = job.job_id;
       setProgress(job);
       await pollJob(job.job_id);
     } catch (error) {
       state.generating = false;
-      $("reels-generate").disabled = false;
+      setGenerateDisabled(false);
       showError(error.message);
     }
   }
 
+  function stepAvailable(step) {
+    if (step === "script") return true;
+    if (step === "frames") return Boolean(combinedScript()) || state.completedSteps.has("frames");
+    if (step === "visuals") return Boolean(combinedScript()) || state.completedSteps.has("frames");
+    if (step === "preview") return state.completedSteps.has("frames") || state.completedSteps.has("preview");
+    return false;
+  }
+
+  function refreshStepper() {
+    if (combinedScript()) state.completedSteps.add("script");
+    if (state.plan && (state.plan.segments || []).length) state.completedSteps.add("frames");
+    document.querySelectorAll("[data-reels-step]").forEach((button) => {
+      const step = button.dataset.reelsStep;
+      const current = step === state.currentStep;
+      const complete = state.completedSteps.has(step);
+      const available = stepAvailable(step) || complete || current;
+      button.classList.toggle("is-current", current);
+      button.classList.toggle("is-complete", complete && !current);
+      button.disabled = !available;
+      if (current) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    const workspace = $("reels-workspace");
+    if (workspace) workspace.dataset.activeStep = state.currentStep;
+  }
+
+  function setStep(step) {
+    if (!STEPS.includes(step)) return;
+    if (!stepAvailable(step) && step !== state.currentStep) return;
+    state.currentStep = step;
+    if (step === "script" && !combinedScript()) setScriptOpen(true);
+    refreshStepper();
+    const zone = document.querySelector(`[data-reels-zone="${step === "visuals" ? "visuals" : step}"]`);
+    if (zone && window.matchMedia("(max-width: 1279px)").matches) {
+      zone.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (step === "visuals") {
+      const section = $("reels-visuals-section");
+      if (section) section.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function toggleStatusPopover(force) {
+    const popover = $("reels-status-popover");
+    const toggle = $("reels-status-toggle");
+    if (!popover || !toggle) return;
+    const open = typeof force === "boolean" ? force : popover.hidden;
+    popover.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
   async function boot() {
     updatePace();
+    refreshStepper();
     try {
       renderCapabilities(await api("/api/reels/capabilities"));
       if (!state.recommendations) {
@@ -936,9 +1349,13 @@
     $("reels-hook").value = SAMPLE.hook;
     $("reels-body").value = SAMPLE.body;
     $("reels-cta").value = SAMPLE.cta;
+    setScriptOpen(true);
     updatePace();
   });
   $("reels-preview-plan").addEventListener("click", () => previewPlan().catch(() => {}));
+  if ($("reels-generate-frames-from-script")) {
+    $("reels-generate-frames-from-script").addEventListener("click", () => previewPlan().catch(() => {}));
+  }
   if ($("reels-refresh-frames")) $("reels-refresh-frames").addEventListener("click", () => previewPlan().catch(() => {}));
   if ($("reels-copy-frames")) {
     $("reels-copy-frames").addEventListener("click", (event) => copyAllPhotoFrames(event.currentTarget));
@@ -952,7 +1369,34 @@
   if ($("reels-apply-frames")) {
     $("reels-apply-frames").addEventListener("click", applyPastedFrameText);
   }
+  if ($("reels-bulk-generate")) {
+    $("reels-bulk-generate").addEventListener("click", () => writeFrameTexts("generate", undefined, [...state.selectedFrames]));
+  }
+  if ($("reels-bulk-enhance")) {
+    $("reels-bulk-enhance").addEventListener("click", () => writeFrameTexts("enhance", undefined, [...state.selectedFrames]));
+  }
+  if ($("reels-bulk-delete")) $("reels-bulk-delete").addEventListener("click", deleteSelectedFrames);
+  if ($("reels-bulk-clear")) {
+    $("reels-bulk-clear").addEventListener("click", () => {
+      state.selectedFrames = new Set();
+      if (state.plan) renderFrameEditors(state.plan);
+    });
+  }
+  if ($("reels-edit-script")) {
+    $("reels-edit-script").addEventListener("click", () => setScriptOpen(!state.scriptOpen));
+  }
+  if ($("reels-frame-detail-close")) $("reels-frame-detail-close").addEventListener("click", closeFrameDetail);
+  if ($("reels-frame-detail-text")) $("reels-frame-detail-text").addEventListener("input", syncDetailToField);
+  if ($("reels-frame-detail-generate")) {
+    $("reels-frame-detail-generate").addEventListener("click", () => writeFrameTexts("generate", state.selectedFrame));
+  }
+  if ($("reels-frame-detail-enhance")) {
+    $("reels-frame-detail-enhance").addEventListener("click", () => writeFrameTexts("enhance", state.selectedFrame));
+  }
   $("reels-generate").addEventListener("click", generate);
+  document.querySelectorAll("[data-reels-generate]").forEach((button) => {
+    button.addEventListener("click", generate);
+  });
   if ($("reels-clear-history")) $("reels-clear-history").addEventListener("click", clearAllReels);
   if ($("reels-visual")) $("reels-visual").addEventListener("change", updateComfyPanel);
   if ($("reels-comfy-model")) $("reels-comfy-model").addEventListener("change", refreshReelPairing);
@@ -968,6 +1412,39 @@
       $("reels-denoise-value").textContent = denoiseLabel($("reels-denoise").value);
     });
   }
+  document.querySelectorAll("[data-reels-step]").forEach((button) => {
+    button.addEventListener("click", () => setStep(button.dataset.reelsStep));
+  });
+  const stepper = $("reels-stepper");
+  if (stepper) {
+    stepper.addEventListener("keydown", (event) => {
+      const currentIndex = STEPS.indexOf(state.currentStep);
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const next = STEPS[Math.max(0, Math.min(STEPS.length - 1, currentIndex + delta))];
+        setStep(next);
+        const nextButton = document.querySelector(`[data-reels-step="${next}"]`);
+        if (nextButton) nextButton.focus();
+      }
+    });
+  }
+  if ($("reels-status-toggle")) {
+    $("reels-status-toggle").addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleStatusPopover();
+    });
+  }
+  document.addEventListener("click", (event) => {
+    const wrap = document.querySelector(".reels-status-wrap");
+    if (wrap && !wrap.contains(event.target)) toggleStatusPopover(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      toggleStatusPopover(false);
+      closeFrameDetail();
+    }
+  });
   const dropzone = $("reels-ref-dropzone");
   if (dropzone) {
     dropzone.addEventListener("click", () => $("reels-ref-input").click());
@@ -1028,5 +1505,6 @@
   });
   document.addEventListener("studio:reels", boot);
   document.addEventListener("studio:comfy-ready", boot);
+  setScriptOpen(true);
   boot();
 })();

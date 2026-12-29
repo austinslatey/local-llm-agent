@@ -322,6 +322,10 @@ def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     assert section_plan["segments"][-1]["text"] == "Save this and try it before lunch."
     html = client.get("/").text
     assert "Reels Generator" in html
+    assert 'id="reels-stepper"' in html
+    assert "Generate Frames from Script" in html
+    assert 'id="reels-edit-script"' in html
+    assert 'id="reels-frame-overview"' in html
     assert 'id="reels-hook"' in html
     assert 'id="reels-llm-model"' in html
     assert "Local LLM (Prompt Enhancer)" in html
@@ -330,6 +334,7 @@ def test_reels_capabilities_and_plan_endpoints(client: TestClient) -> None:
     assert client.get("/static/reels.js").status_code == 200
     assert "llm_model" in client.get("/static/reels.js").text
     assert 'id="reels-frame-list"' in html
+    assert "Photo frame description" in html
     assert "Photo frame description" in client.get("/static/reels.js").text
     described = client.post(
         "/api/reels/plan",
@@ -378,6 +383,13 @@ def test_reels_generate_history_and_job_poll(client: TestClient) -> None:
     video = client.get(f"/api/reels/video/{job_id}")
     assert video.status_code == 200
     assert video.headers["content-type"].startswith("video/mp4")
+    poster = client.get(f"/api/reels/jobs/{job_id}/poster")
+    assert poster.status_code == 200
+    assert poster.headers["content-type"].startswith("image/png")
+    frame = client.get(f"/api/reels/jobs/{job_id}/frames/0")
+    assert frame.status_code == 200
+    missing = client.get(f"/api/reels/jobs/{job_id}/frames/99")
+    assert missing.status_code == 404
     download = client.get(f"/api/reels/download/{job_id}")
     assert download.status_code == 200
     history = client.get("/api/reels/history").json()
@@ -1111,6 +1123,8 @@ def test_reels_frame_text_endpoints(client: TestClient, monkeypatch: pytest.Monk
     assert 'id="reels-copy-frames"' in html
     assert 'id="reels-generate-frames"' in html
     assert 'id="reels-enhance-frames"' in html
+    assert 'id="reels-bulk-generate"' in html
+    assert 'id="reels-bulk-delete"' in html
     assert 'id="reels-frame-paste"' in html
     assert "Apply pasted descriptions" in html
     assert "/api/reels/frames/export" in js
