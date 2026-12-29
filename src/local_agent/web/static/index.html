@@ -721,9 +721,29 @@
               <h3>Photo frames</h3>
               <button id="reels-refresh-frames" class="btn btn-ghost" type="button">Refresh frames</button>
             </div>
-            <p class="lede">Preview segments to describe each photo frame the reel will generate. Those descriptions drive ComfyUI and kinetic visuals.</p>
+            <p class="lede">Preview segments to describe each photo frame the reel will generate. Those descriptions drive ComfyUI and kinetic visuals. Copy every frame into an AI prompt, generate or enhance text with your local LLM, or paste improved descriptions back onto the frames.</p>
+            <div class="reels-frame-toolbar">
+              <button id="reels-copy-frames" class="btn btn-secondary" type="button">Copy All Photo Frames</button>
+              <button id="reels-generate-frames" class="btn btn-secondary" type="button">Generate All</button>
+              <button id="reels-enhance-frames" class="btn btn-ghost" type="button">Enhance All</button>
+              <label class="stack reels-frame-purpose">
+                <span>Text type</span>
+                <select id="reels-frame-purpose">
+                  <option value="scene">Scene description</option>
+                  <option value="caption">Caption</option>
+                  <option value="overlay">Overlay text</option>
+                </select>
+              </label>
+            </div>
             <div id="reels-frame-list" class="reels-frame-list">
               <div class="empty-state">Frame descriptions appear after Preview Segments.</div>
+            </div>
+            <label class="stack">
+              <span>Paste AI descriptions</span>
+              <textarea id="reels-frame-paste" rows="5" placeholder="Paste Frame 1 / Description lines, a numbered list, or JSON from an AI…"></textarea>
+            </label>
+            <div class="action-row">
+              <button id="reels-apply-frames" class="btn btn-secondary" type="button">Apply pasted descriptions</button>
             </div>
           </section>
           <label class="stack reels-duration">

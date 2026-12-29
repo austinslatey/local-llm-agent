@@ -77,8 +77,24 @@ from local_agent.mcp_server.workspace import (
 from local_agent.mock_llm import MockLLM
 from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
-from local_agent.reels.models import ReelRequest
-from local_agent.reels.pipeline import ReelJobManager, resolve_reel_reference, save_reel_reference
+from local_agent.reels.frame_text import (
+    format_photo_frames,
+    generate_photo_frame_texts,
+    llm_disabled,
+    parse_photo_frame_descriptions,
+)
+from local_agent.reels.models import (
+    ReelFrameExportRequest,
+    ReelFramePasteRequest,
+    ReelFrameTextRequest,
+    ReelRequest,
+)
+from local_agent.reels.pipeline import (
+    ReelJobManager,
+    resolve_reel_reference,
+    save_reel_reference,
+    settings_for_reel_llm,
+)
 from local_agent.reels.recommendations import install_piper_voice, recommend_reels_setup
 from local_agent.tracing import (
     JsonlTracer,
@@ -930,6 +946,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "plan": plan.model_dump()}
+
+    @app.post("/api/reels/frames/export")
+    async def reels_export_frames(payload: ReelFrameExportRequest) -> dict[str, Any]:
+        text = format_photo_frames(
+            payload.frames,
+            tone=payload.tone,
+            duration_seconds=payload.duration_seconds,
+            visual_style=payload.visual_style,
+            hook=payload.hook,
+            body=payload.body,
+            cta=payload.cta,
+        )
+        return {"ok": True, "text": text, "frame_count": len(payload.frames)}
+
+    @app.post("/api/reels/frames/parse")
+    async def reels_parse_frames(payload: ReelFramePasteRequest) -> dict[str, Any]:
+        try:
+            descriptions = parse_photo_frame_descriptions(payload.text, payload.frame_count)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "descriptions": descriptions}
+
+    @app.post("/api/reels/frames/generate")
+    async def reels_generate_frame_text(payload: ReelFrameTextRequest) -> dict[str, Any]:
+        if llm_disabled(payload.llm_model):
+            raise HTTPException(
+                status_code=400,
+                detail="Turn on Local LLM (Prompt Enhancer) to generate photo-frame text.",
+            )
+        try:
+            current = settings_for_reel_llm(
+                app.state.settings,
+                llm_model=payload.llm_model,
+                provider=payload.provider,
+                model=payload.model,
+                base_url=payload.base_url,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        probe = await asyncio.to_thread(probe_server, current)
+        if not probe.get("ok"):
+            return {
+                "ok": False,
+                "error": probe.get("error") or "No local LLM is running.",
+                "hint": probe.get("hint") or "Start Ollama, LM Studio, or another OpenAI-compatible local server.",
+                "frames": [],
+            }
+        try:
+            frames = await asyncio.to_thread(generate_photo_frame_texts, payload, current)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - surface local LLM failures to the UI
+            return {
+                "ok": False,
+                "error": str(exc),
+                "hint": "Start Ollama or LM Studio, then try generating photo-frame text again.",
+                "frames": [],
+            }
+        return {"ok": True, "frames": frames, "model": current.model, "provider": current.provider}
 
     @app.post("/api/reels/references")
     async def reels_upload_reference(payload: ReelReferenceUploadRequest) -> dict[str, Any]:

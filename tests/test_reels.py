@@ -15,7 +15,18 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from local_agent.config import load_settings
-from local_agent.reels.models import ReelPlan, ReelRequest, ReelSegment
+from local_agent.reels.frame_text import (
+    format_photo_frames,
+    generate_photo_frame_texts,
+    parse_photo_frame_descriptions,
+)
+from local_agent.reels.models import (
+    ReelFrameTextRequest,
+    ReelPhotoFrame,
+    ReelPlan,
+    ReelRequest,
+    ReelSegment,
+)
 from local_agent.reels.music import write_procedural_track
 from local_agent.reels.pipeline import (
     materialize_reel_references,
@@ -965,3 +976,191 @@ def test_reels_generate_comfyui_screenshots_reports_progress(
     video = client.get(f"/api/reels/video/{job_id}")
     assert video.status_code == 200
     assert video.content == b"fake-mp4-bytes"
+
+
+def _sample_frames() -> list[ReelPhotoFrame]:
+    return [
+        ReelPhotoFrame(
+            index=0,
+            text="Stop scrolling — this 30-second trick changes how you plan your day.",
+            description="neon alley close-up",
+            start_sec=0.0,
+            end_sec=3.2,
+            visual_prompt="hook shot",
+            motion="zoom_in",
+            transition="cut",
+            is_hook=True,
+            captions="Stop scrolling — · this 30-second",
+        ),
+        ReelPhotoFrame(
+            index=1,
+            text="Most people start with a huge to-do list and freeze.",
+            description="",
+            start_sec=3.2,
+            end_sec=8.0,
+            visual_prompt="overhead list",
+            motion="pan_left",
+            transition="fade",
+            captions="Most people start · with a huge",
+        ),
+    ]
+
+
+def test_copy_all_photo_frames_includes_descriptions_timings_and_order() -> None:
+    text = format_photo_frames(
+        _sample_frames(),
+        tone="energetic",
+        duration_seconds=30,
+        visual_style="cinematic neon",
+        hook="Stop scrolling — this 30-second trick changes how you plan your day.",
+    )
+    assert "Frame count: 2" in text
+    assert "## Frame 1 · Hook · 0.0–3.2s" in text
+    assert "## Frame 2 · Beat 1 · 3.2–8.0s" in text
+    assert "Description: neon alley close-up" in text
+    assert "Spoken: Most people start with a huge to-do list and freeze." in text
+    assert "Order: 1" in text
+    assert "Order: 2" in text
+    assert "Reply with one Description line per frame" in text
+
+
+def test_parse_pasted_frame_descriptions_from_export_json_and_lists() -> None:
+    exported = format_photo_frames(_sample_frames(), tone="calm", duration_seconds=15)
+    parsed = parse_photo_frame_descriptions(exported, 2)
+    assert parsed[0] == "neon alley close-up"
+    numbered = parse_photo_frame_descriptions(
+        "1. close-up of a phone on a dark desk\n2. overhead paper list with one tiny step",
+        2,
+    )
+    assert numbered == [
+        "close-up of a phone on a dark desk",
+        "overhead paper list with one tiny step",
+    ]
+    headed = parse_photo_frame_descriptions(
+        "## Frame 1\nDescription: cyan rim light on a planner\n## Frame 2\nDescription: sunlit saved note",
+        2,
+    )
+    assert headed[1] == "sunlit saved note"
+    payload = parse_photo_frame_descriptions(
+        '{"frames":[{"index":0,"description":"first frame"},{"index":1,"description":"second frame"}]}',
+        2,
+    )
+    assert payload == ["first frame", "second frame"]
+
+
+def test_generate_and_enhance_photo_frame_text_with_local_llm() -> None:
+    captured: dict[str, object] = {}
+
+    class FakeLLM:
+        def complete(self, messages, tools=None):  # noqa: ANN001
+            captured["messages"] = messages
+
+            class Response:
+                content = json.dumps(
+                    {
+                        "frames": [
+                            {"index": 0, "description": "cinematic hook close-up, cyan rim light"},
+                            {"index": 1, "description": "overhead desk, one checked task, warm lamp"},
+                        ]
+                    }
+                )
+                reasoning = ""
+
+            return Response()
+
+    settings = load_settings()
+    generated = generate_photo_frame_texts(
+        ReelFrameTextRequest(frames=_sample_frames(), mode="generate", purpose="scene"),
+        settings,
+        llm=FakeLLM(),  # type: ignore[arg-type]
+    )
+    assert generated[0]["description"].startswith("cinematic hook")
+    assert generated[1]["index"] == 1
+    user_prompt = captured["messages"][1]["content"]  # type: ignore[index]
+    assert "existing_description" in user_prompt
+    enhanced = generate_photo_frame_texts(
+        ReelFrameTextRequest(
+            frames=_sample_frames(),
+            mode="enhance",
+            purpose="caption",
+            frame_index=0,
+        ),
+        settings,
+        llm=FakeLLM(),  # type: ignore[arg-type]
+    )
+    assert len(enhanced) == 1
+    assert enhanced[0]["index"] == 0
+    enhance_prompt = captured["messages"][0]["content"]  # type: ignore[index]
+    assert "Refine the existing text" in enhance_prompt
+    assert "caption" in enhance_prompt
+
+
+def test_generate_photo_frame_text_requires_llm_enabled() -> None:
+    settings = load_settings()
+    with pytest.raises(ValueError, match="Turn on Local LLM"):
+        generate_photo_frame_texts(
+            ReelFrameTextRequest(frames=_sample_frames(), llm_model="off"),
+            settings,
+        )
+
+
+def test_reels_frame_text_endpoints(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    html = client.get("/").text
+    js = client.get("/static/reels.js").text
+    assert "Copy All Photo Frames" in html
+    assert 'id="reels-copy-frames"' in html
+    assert 'id="reels-generate-frames"' in html
+    assert 'id="reels-enhance-frames"' in html
+    assert 'id="reels-frame-paste"' in html
+    assert "Apply pasted descriptions" in html
+    assert "/api/reels/frames/export" in js
+    assert "/api/reels/frames/generate" in js
+    assert "/api/reels/frames/parse" in js
+    frames = [item.model_dump() for item in _sample_frames()]
+    exported = client.post(
+        "/api/reels/frames/export",
+        json={"frames": frames, "tone": "bold", "duration_seconds": 30},
+    )
+    assert exported.status_code == 200
+    export_text = exported.json()["text"]
+    assert "neon alley close-up" in export_text
+    parsed = client.post(
+        "/api/reels/frames/parse",
+        json={"text": export_text, "frame_count": 2},
+    )
+    assert parsed.status_code == 200
+    assert parsed.json()["descriptions"][0] == "neon alley close-up"
+
+    def fake_probe(_settings):
+        return {"ok": True, "models": ["qwen2.5:7b"]}
+
+    def fake_generate(request, settings, llm=None):  # noqa: ANN001
+        assert request.purpose == "overlay"
+        assert settings.model == "mistral:latest"
+        return [{"index": 1, "description": "Save this before lunch"}]
+
+    monkeypatch.setattr("local_agent.web.app.probe_server", fake_probe)
+    monkeypatch.setattr("local_agent.web.app.generate_photo_frame_texts", fake_generate)
+    generated = client.post(
+        "/api/reels/frames/generate",
+        json={
+            "frames": frames,
+            "mode": "generate",
+            "purpose": "overlay",
+            "frame_index": 1,
+            "llm_model": "mistral:latest",
+        },
+    )
+    assert generated.status_code == 200
+    assert generated.json()["ok"] is True
+    assert generated.json()["frames"][0]["description"] == "Save this before lunch"
+    disabled = client.post(
+        "/api/reels/frames/generate",
+        json={"frames": frames, "llm_model": "off"},
+    )
+    assert disabled.status_code == 400
+    offline = client.post(
+        "/api/reels/frames/parse",
+        json={"text": "no frame markers here", "frame_count": 2},
+    )
+    assert offline.status_code == 400

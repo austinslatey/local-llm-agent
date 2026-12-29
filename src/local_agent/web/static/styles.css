@@ -1887,6 +1887,24 @@ html[data-theme="light"] .context-popover {
   padding: 0.48rem 0.65rem;
 }
 
+.reels-frame-toolbar,
+.reels-frame-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: end;
+}
+
+.reels-frame-purpose {
+  min-width: 10rem;
+}
+
+.reels-frames textarea#reels-frame-paste {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+
 .reels-history-actions {
   display: flex;
   flex-wrap: wrap;

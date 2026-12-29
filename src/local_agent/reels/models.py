@@ -12,6 +12,8 @@ VisualEngineName = Literal["auto", "comfyui", "kinetic"]
 Motion = Literal["zoom_in", "zoom_out", "pan_left", "pan_right", "punch_zoom"]
 Transition = Literal["cut", "fade", "wipeleft", "slideup"]
 PlannerSource = Literal["local_llm", "heuristic"]
+FrameTextMode = Literal["generate", "enhance"]
+FrameTextPurpose = Literal["scene", "caption", "overlay"]
 JobState = Literal[
     "queued",
     "planning",
@@ -156,6 +158,89 @@ class VoiceInfo(BaseModel):
     name: str
     engine: str
     local: bool
+
+
+class ReelPhotoFrame(BaseModel):
+    index: int = Field(..., ge=0)
+    text: str = ""
+    description: str = ""
+    start_sec: float | None = None
+    end_sec: float | None = None
+    visual_prompt: str = ""
+    motion: str = ""
+    transition: str = ""
+    is_hook: bool = False
+    captions: str = ""
+
+    @field_validator(
+        "text",
+        "description",
+        "visual_prompt",
+        "motion",
+        "transition",
+        "captions",
+    )
+    @classmethod
+    def _strip_frame_text(cls, value: str) -> str:
+        return (value or "").strip()
+
+
+class ReelFrameExportRequest(BaseModel):
+    frames: list[ReelPhotoFrame] = Field(..., min_length=1)
+    tone: str | None = None
+    duration_seconds: int | None = None
+    visual_style: str | None = None
+    hook: str | None = None
+    body: str | None = None
+    cta: str | None = None
+
+
+class ReelFrameTextRequest(BaseModel):
+    frames: list[ReelPhotoFrame] = Field(..., min_length=1)
+    mode: FrameTextMode = "generate"
+    purpose: FrameTextPurpose = "scene"
+    frame_index: int | None = Field(default=None, ge=0)
+    tone: Tone = "energetic"
+    visual_style: str | None = None
+    llm_model: str = "auto"
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+
+    @field_validator("llm_model")
+    @classmethod
+    def _normalize_llm_model(cls, value: str) -> str:
+        cleaned = (value or "auto").strip()
+        return cleaned or "auto"
+
+    @field_validator("visual_style")
+    @classmethod
+    def _blank_style_to_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _frame_index_in_range(self) -> ReelFrameTextRequest:
+        if self.frame_index is None:
+            return self
+        if not any(frame.index == self.frame_index for frame in self.frames):
+            raise ValueError("frame_index must match one of the photo frames.")
+        return self
+
+
+class ReelFramePasteRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    frame_count: int = Field(..., ge=1)
+
+    @field_validator("text")
+    @classmethod
+    def _strip_paste(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("Paste the AI descriptions first.")
+        return cleaned
 
 
 class ReelCapabilities(BaseModel):
