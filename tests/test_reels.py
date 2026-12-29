@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from local_agent.config import load_settings
+from local_agent.reels.detection import detect_reel_models
 from local_agent.reels.frame_text import (
     format_photo_frames,
     generate_photo_frame_texts,
@@ -1178,3 +1179,66 @@ def test_reels_frame_text_endpoints(client: TestClient, monkeypatch: pytest.Monk
         json={"text": "no frame markers here", "frame_count": 2},
     )
     assert offline.status_code == 400
+
+
+def test_reels_detect_ranks_short_vertical_stack(client: TestClient) -> None:
+    html = client.get("/").text
+    js = client.get("/static/reels.js").text
+    assert 'id="reels-load-best"' in html
+    assert "Load Best Models" in html
+    assert 'id="reels-detect-only"' in html
+    assert "Detect only" in html
+    assert "Visual generation stack" in html
+    assert "Audio stack" in html
+    assert 'id="reels-style-heading"' in html
+    assert "override or guide the auto-selected models" in html
+    assert "/api/reels/detect" in js
+    live = client.get("/api/reels/detect?tone=calm&duration_seconds=15")
+    assert live.status_code == 200
+    payload = live.json()
+    assert payload["ok"] is True
+    assert payload["recommended"]["visual_engine"] in {"comfyui", "kinetic"}
+    assert payload["labels"]["visual"].startswith("Visual Engine:")
+    assert payload["labels"]["voice"].startswith("Best local voice:")
+    ranked = detect_reel_models(
+        tone="energetic",
+        duration_seconds=15,
+        hardware=None,
+        comfy_catalog={
+            "connected": True,
+            "checkpoints": [
+                {"name": "sd_xl_base_1.0.safetensors", "family": "SDXL"},
+                {"name": "sdxl_lightning_4step.safetensors", "family": "SDXL"},
+                {"name": "v1-5-pruned.safetensors", "family": "SD 1.5"},
+            ],
+            "diffusion_models": [],
+            "loras": ["cinematic_calm.safetensors", "detail_tweaker.safetensors"],
+            "vaes": ["sdxl_vae.safetensors"],
+            "text_encoders": [],
+        },
+        llm_probe={"ok": True, "models": ["qwen2.5:3b", "llama3.1:70b", "qwen2.5:7b"]},
+        voices=[
+            {"id": "native:en-us", "name": "English (America)", "engine": "native", "local": True},
+            {"id": "piper:en_US-amy-medium", "name": "Amy · Crisp Female", "engine": "piper", "local": True},
+        ],
+        comfy_connected=True,
+    )
+    assert ranked["recommended"]["visual_engine"] == "comfyui"
+    assert ranked["recommended"]["comfyui_model"] == "sdxl_lightning_4step.safetensors"
+    assert ranked["recommended"]["llm_model"] in {"qwen2.5:7b", "qwen2.5:3b"}
+    assert ranked["recommended"]["voice"] == "piper:en_US-amy-medium"
+    assert ranked["labels"]["checkpoint"].startswith("Best detected:")
+    assert "Why this:" not in ranked["why"]
+    assert ranked["why"]
+    fallback = detect_reel_models(
+        tone="calm",
+        duration_seconds=30,
+        comfy_catalog={"connected": False, "checkpoints": [], "diffusion_models": [], "loras": []},
+        llm_probe={"ok": False, "models": []},
+        voices=[],
+        comfy_connected=False,
+    )
+    assert fallback["recommended"]["visual_engine"] == "kinetic"
+    assert fallback["statuses"]["visual"] == "fallback"
+    assert fallback["statuses"]["llm"] == "fallback"
+    assert fallback["recommended"]["voice"] == "silent"

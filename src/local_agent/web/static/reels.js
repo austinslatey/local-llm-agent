@@ -43,6 +43,12 @@
     currentStep: "script",
     completedSteps: new Set(["script"]),
     scriptOpen: false,
+    detection: null,
+    modelsLoaded: false,
+    detectOnly: false,
+    optimizedTone: null,
+    optimizedDuration: null,
+    detecting: false,
   };
 
   function words(text) {
@@ -69,6 +75,7 @@
     $("reels-sample").hidden = Boolean(combinedScript());
     updateScriptSummary();
     refreshStepper();
+    maybeSuggestReoptimize();
   }
 
   function updateScriptSummary() {
@@ -297,6 +304,7 @@
     fillComfyModels(payload);
     fillComfyCompanions(payload);
     updateComfyPanel();
+    if (state.modelsLoaded && state.detection) applyDetectionLabels(state.detection, false);
     const badge = $("reels-comfy-badge");
     if (badge) {
       const live = Boolean(comfy && comfy.available);
@@ -309,13 +317,244 @@
   function updateStatusToggle(payload, tts, comfy) {
     const toggle = $("reels-status-toggle");
     if (!toggle) return;
+    const loaded = state.detection && state.modelsLoaded ? state.detection.status_bar : "";
     const bits = [
-      payload.llm_available ? "LLM" : "No LLM",
-      comfy && comfy.available ? "ComfyUI" : "Kinetic",
+      loaded || (payload.llm_available ? "LLM" : "No LLM"),
+      loaded ? "" : comfy && comfy.available ? "ComfyUI" : "Kinetic",
       payload.ffmpeg_available ? "FFmpeg" : "No FFmpeg",
-      tts ? "Voice" : "Silent",
-    ];
+      loaded ? "" : tts ? "Voice" : "Silent",
+    ].filter(Boolean);
     toggle.textContent = bits.join(" · ");
+  }
+
+  function statusLabel(stateName) {
+    return {
+      ready: "Ready",
+      loading: "Loading",
+      not_found: "Not found",
+      fallback: "Fallback",
+    }[stateName] || "Fallback";
+  }
+
+  function setModelStatus(id, stateName) {
+    const node = $(id);
+    if (!node) return;
+    node.dataset.state = stateName;
+    node.textContent = statusLabel(stateName);
+  }
+
+  function setDetectingStatus() {
+    [
+      "reels-visual-status",
+      "reels-checkpoint-status",
+      "reels-lora-status",
+      "reels-clip-status",
+      "reels-vae-status",
+      "reels-llm-status",
+      "reels-voice-status",
+    ].forEach((id) => setModelStatus(id, "loading"));
+  }
+
+  function applyDetectionLabels(payload, loaded) {
+    const labels = payload.labels || {};
+    const statuses = payload.statuses || {};
+    if ($("reels-visual-label")) $("reels-visual-label").textContent = labels.visual || "Visual Engine";
+    if ($("reels-checkpoint-label")) $("reels-checkpoint-label").textContent = labels.checkpoint || "ComfyUI Model";
+    if ($("reels-lora-label")) $("reels-lora-label").textContent = labels.lora || "LoRA";
+    if ($("reels-clip-label")) $("reels-clip-label").textContent = labels.clip || "Text encoder";
+    if ($("reels-vae-label")) $("reels-vae-label").textContent = labels.vae || "VAE";
+    if ($("reels-llm-label")) $("reels-llm-label").textContent = labels.llm || "Local LLM (Prompt Enhancer)";
+    if ($("reels-voice-label")) $("reels-voice-label").textContent = labels.voice || "Voice Preference";
+    setModelStatus("reels-visual-status", statuses.visual || "fallback");
+    setModelStatus("reels-checkpoint-status", statuses.checkpoint || "not_found");
+    setModelStatus("reels-lora-status", statuses.lora || "fallback");
+    setModelStatus("reels-clip-status", statuses.clip || "fallback");
+    setModelStatus("reels-vae-status", statuses.vae || "fallback");
+    setModelStatus("reels-llm-status", statuses.llm || "fallback");
+    setModelStatus("reels-voice-status", statuses.voice || "fallback");
+    const summary = $("reels-detect-summary");
+    if (summary) {
+      summary.hidden = false;
+      const rec = payload.summary || {};
+      $("reels-detect-stack").textContent = `Recommended stack: ${rec.stack || "Kinetic Motion"}${rec.llm ? ` · ${rec.llm}` : " · heuristic planner"}`;
+      $("reels-detect-voice").textContent = `Voice: ${rec.voice || "Silent fallback"}`;
+      $("reels-detect-vram").textContent = rec.estimated_vram_gb
+        ? `Estimated VRAM: ${rec.estimated_vram_gb} GB`
+        : rec.vram_known
+          ? `Estimated VRAM: fits ${rec.hardware_vram_gb} GB detected`
+          : "Estimated VRAM: unknown on this machine";
+      $("reels-detect-why").textContent = `Why this: ${payload.why || ""}`;
+    }
+    if (loaded && payload.status_bar && $("reels-status-toggle")) {
+      const ffmpeg = state.capabilities && state.capabilities.ffmpeg_available ? "FFmpeg" : "No FFmpeg";
+      $("reels-status-toggle").textContent = `${payload.status_bar} · ${ffmpeg}`;
+    }
+  }
+
+  function selectedOptionText(id) {
+    const select = $(id);
+    if (!select || !select.selectedOptions.length) return "";
+    return select.selectedOptions[0].textContent || select.value || "";
+  }
+
+  function refreshLoadedStatusBar() {
+    const toggle = $("reels-status-toggle");
+    if (!toggle) return;
+    const visual = $("reels-visual") ? $("reels-visual").value : "";
+    const model = $("reels-comfy-model") && $("reels-comfy-model").value;
+    const visualBit = visual === "comfyui" && model ? `ComfyUI · ${model}` : visual === "kinetic" ? "Kinetic" : selectedOptionText("reels-visual") || "Auto visual";
+    const llmValue = $("reels-llm-model") ? $("reels-llm-model").value : "auto";
+    const llmBit = llmValue && llmValue !== "auto" && llmValue !== "off" ? llmValue : "No LLM";
+    const voiceBit = selectedOptionText("reels-voice") || "Voice";
+    const ffmpeg = state.capabilities && state.capabilities.ffmpeg_available ? "FFmpeg" : "No FFmpeg";
+    toggle.textContent = `${visualBit} · ${llmBit} · ${voiceBit} · ${ffmpeg}`;
+  }
+
+  function refreshOverrideLabels() {
+    if ($("reels-visual-label") && $("reels-visual")) {
+      const visual = $("reels-visual").value;
+      const model = $("reels-comfy-model") && $("reels-comfy-model").value;
+      $("reels-visual-label").textContent = visual === "comfyui" && model
+        ? `Visual Engine: ComfyUI with ${model}`
+        : visual === "kinetic"
+          ? "Visual Engine: Kinetic Motion (Offline)"
+          : `Visual Engine: ${selectedOptionText("reels-visual")}`;
+    }
+    if ($("reels-checkpoint-label")) {
+      const model = $("reels-comfy-model") && $("reels-comfy-model").value;
+      $("reels-checkpoint-label").textContent = model ? `Best detected: ${model}` : "ComfyUI Model";
+    }
+    if ($("reels-voice-label")) {
+      $("reels-voice-label").textContent = `Voice: ${selectedOptionText("reels-voice") || "Auto"}`;
+    }
+    if ($("reels-llm-label")) {
+      const llm = $("reels-llm-model") ? $("reels-llm-model").value : "auto";
+      $("reels-llm-label").textContent = llm && llm !== "auto" && llm !== "off"
+        ? `Best detected: ${llm}`
+        : `Local LLM: ${selectedOptionText("reels-llm-model")}`;
+    }
+  }
+
+  function applyRecommendedModels(payload) {
+    const rec = payload.recommended || {};
+    if ($("reels-visual") && rec.visual_engine) $("reels-visual").value = rec.visual_engine;
+    if ($("reels-comfy-model")) {
+      const model = rec.comfyui_model || "";
+      if ([...$("reels-comfy-model").options].some((option) => option.value === model)) {
+        $("reels-comfy-model").value = model;
+      }
+    }
+    if ($("reels-lora")) {
+      const lora = rec.comfyui_lora || "";
+      if ([...$("reels-lora").options].some((option) => option.value === lora)) $("reels-lora").value = lora;
+    }
+    if ($("reels-clip")) {
+      const clip = rec.comfyui_clip || "";
+      if ([...$("reels-clip").options].some((option) => option.value === clip)) $("reels-clip").value = clip;
+    }
+    if ($("reels-vae")) {
+      const vae = rec.comfyui_vae || "";
+      if ([...$("reels-vae").options].some((option) => option.value === vae)) $("reels-vae").value = vae;
+    }
+    if ($("reels-llm-model") && rec.llm_model) {
+      if ([...$("reels-llm-model").options].some((option) => option.value === rec.llm_model)) {
+        $("reels-llm-model").value = rec.llm_model;
+      }
+    }
+    if ($("reels-voice") && rec.voice) selectVoice(rec.voice);
+    if ($("reels-music") && rec.music_mood) $("reels-music").value = rec.music_mood;
+    updateComfyPanel();
+    refreshReelPairing();
+  }
+
+  function detectQuery() {
+    const params = new URLSearchParams({
+      tone: $("reels-tone") ? $("reels-tone").value : "energetic",
+      duration_seconds: String(Number(($("reels-duration") && $("reels-duration").value) || 30)),
+    });
+    const style = $("reels-visual-style") && $("reels-visual-style").value.trim();
+    if (style) params.set("visual_style", style);
+    return `/api/reels/detect?${params.toString()}`;
+  }
+
+  function snapshotStatuses() {
+    const ids = [
+      "reels-visual-status",
+      "reels-checkpoint-status",
+      "reels-lora-status",
+      "reels-clip-status",
+      "reels-vae-status",
+      "reels-llm-status",
+      "reels-voice-status",
+    ];
+    return ids.map((id) => [id, $(id) ? $(id).dataset.state : ""]);
+  }
+
+  function restoreStatuses(snapshot) {
+    for (const [id, stateName] of snapshot || []) {
+      if (stateName) setModelStatus(id, stateName);
+    }
+  }
+
+  async function runDetection({ load }) {
+    if (state.detecting) return state.detection;
+    state.detecting = true;
+    const previousStatuses = snapshotStatuses();
+    setDetectingStatus();
+    showError("");
+    try {
+      const payload = await api(detectQuery());
+      state.detection = payload;
+      state.detectOnly = !load;
+      if (load) {
+        applyRecommendedModels(payload);
+        applyDetectionLabels(payload, true);
+        state.modelsLoaded = true;
+        state.optimizedTone = $("reels-tone").value;
+        state.optimizedDuration = Number($("reels-duration").value || 30);
+        if ($("reels-reoptimize")) $("reels-reoptimize").hidden = true;
+        showNote("Loaded the best detected local models.");
+      } else {
+        const summary = $("reels-detect-summary");
+        if (summary) {
+          summary.hidden = false;
+          const rec = payload.summary || {};
+          $("reels-detect-stack").textContent = `Recommended stack: ${rec.stack || "Kinetic Motion"}${rec.llm ? ` · ${rec.llm}` : " · heuristic planner"}`;
+          $("reels-detect-voice").textContent = `Voice: ${rec.voice || "Silent fallback"}`;
+          $("reels-detect-vram").textContent = rec.estimated_vram_gb
+            ? `Estimated VRAM: ${rec.estimated_vram_gb} GB`
+            : rec.vram_known
+              ? `Estimated VRAM: fits ${rec.hardware_vram_gb} GB detected`
+              : "Estimated VRAM: unknown on this machine";
+          $("reels-detect-why").textContent = `Why this: ${payload.why || ""}`;
+        }
+        restoreStatuses(previousStatuses);
+        showNote("Detection finished. Dropdowns were left unchanged.");
+      }
+      return payload;
+    } catch (error) {
+      showError(error.message);
+      throw error;
+    } finally {
+      state.detecting = false;
+    }
+  }
+
+  function maybeSuggestReoptimize() {
+    const banner = $("reels-reoptimize");
+    if (!banner || !state.modelsLoaded) return;
+    const tone = $("reels-tone") ? $("reels-tone").value : "";
+    const duration = Number(($("reels-duration") && $("reels-duration").value) || 30);
+    const toneChanged = state.optimizedTone && tone !== state.optimizedTone;
+    const lengthChanged = state.optimizedDuration && Math.abs(duration - state.optimizedDuration) >= 10;
+    banner.hidden = !(toneChanged || lengthChanged);
+  }
+
+  function markManualOverride() {
+    refreshOverrideLabels();
+    refreshLoadedStatusBar();
+    if (!state.modelsLoaded) return;
+    showNote("Manual override is active. Auto fallbacks stay available in each dropdown.");
   }
 
   function fillLlmModels(models) {
@@ -556,6 +795,7 @@
       }
     }
     if ([...modelSelect.options].some((option) => option.value === currentModel)) modelSelect.value = currentModel;
+    if (state.capabilities) fillComfyModels(state.capabilities);
   }
 
   function selectVoice(voiceId) {
@@ -1334,6 +1574,7 @@
         renderRecommendations(await api("/api/reels/recommendations"));
       }
       if (state.capabilities) fillComfyModels(state.capabilities);
+      await runDetection({ load: !state.modelsLoaded });
       await refreshHistory();
     } catch (error) {
       showError(error.message);
@@ -1344,6 +1585,26 @@
   $("reels-body").addEventListener("input", updatePace);
   $("reels-cta").addEventListener("input", updatePace);
   $("reels-duration").addEventListener("input", updatePace);
+  if ($("reels-tone")) $("reels-tone").addEventListener("change", maybeSuggestReoptimize);
+  if ($("reels-load-best")) {
+    $("reels-load-best").addEventListener("click", () => runDetection({ load: true }).catch(() => {}));
+  }
+  if ($("reels-detect-only")) {
+    $("reels-detect-only").addEventListener("click", () => runDetection({ load: false }).catch(() => {}));
+  }
+  if ($("reels-reoptimize-apply")) {
+    $("reels-reoptimize-apply").addEventListener("click", () => runDetection({ load: true }).catch(() => {}));
+  }
+  if ($("reels-reoptimize-dismiss")) {
+    $("reels-reoptimize-dismiss").addEventListener("click", () => {
+      if ($("reels-reoptimize")) $("reels-reoptimize").hidden = true;
+      state.optimizedTone = $("reels-tone").value;
+      state.optimizedDuration = Number($("reels-duration").value || 30);
+    });
+  }
+  ["reels-visual", "reels-comfy-model", "reels-lora", "reels-clip", "reels-vae", "reels-llm-model", "reels-voice", "reels-music"].forEach((id) => {
+    if ($(id)) $(id).addEventListener("change", markManualOverride);
+  });
   $("reels-sample").addEventListener("click", () => {
     if (combinedScript()) return;
     $("reels-hook").value = SAMPLE.hook;

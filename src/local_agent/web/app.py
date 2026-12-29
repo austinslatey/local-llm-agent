@@ -77,6 +77,7 @@ from local_agent.mcp_server.workspace import (
 from local_agent.mock_llm import MockLLM
 from local_agent.prompts import load_system_prompt
 from local_agent.recommender import recommend_models
+from local_agent.reels.detection import detect_reel_models
 from local_agent.reels.frame_text import (
     format_photo_frames,
     generate_photo_frame_texts,
@@ -922,6 +923,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "text_encoders": catalog.get("text_encoders") or catalog.get("clips") or [],
         }
         return {"ok": True, **dumped, "recommendations": recommendations}
+
+    @app.get("/api/reels/detect")
+    async def reels_detect(
+        tone: str = Query(default="energetic"),
+        duration_seconds: int = Query(default=30, ge=15, le=45),
+        visual_style: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        payload = await asyncio.to_thread(
+            detect_reel_models,
+            app.state.settings,
+            tone=tone,
+            duration_seconds=duration_seconds,
+            visual_style=visual_style,
+        )
+        return payload
 
     @app.get("/api/reels/recommendations")
     async def reels_recommendations() -> dict[str, Any]:
