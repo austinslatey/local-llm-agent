@@ -6,7 +6,7 @@
     <title>Local LLM Agent — Private Chat, Images, and Reels for Windows</title>
     <meta
       name="description"
-      content="A private Windows desktop agent for Ollama and LM Studio with live email, Image Studio, a Reels Generator, MCP tools, and a 50-case eval harness."
+      content="A private Windows desktop agent for Ollama and LM Studio with live email, persistent memory, Image Studio, a Reels Generator, MCP tools, and a 50-case eval harness."
     />
     <link rel="stylesheet" href="styles.css" />
     <link
@@ -34,10 +34,10 @@
         <p class="eyebrow">Windows desktop · 100% local · source <span data-source-version>v0.1.14</span> · Windows release <span data-latest-version>v0.1.13</span></p>
         <h1>Private chat, images, and reels on your machine</h1>
         <p class="lede">
-          Run a private agent next to Ollama or LM Studio. Chat with live Gmail or IMAP, generate
-          and edit images in ComfyUI, export vertical reels with per-frame photo descriptions,
-          inspect every MCP tool call, and grade the loop with a 50-case eval harness against your
-          local model.
+          Run a private agent next to Ollama or LM Studio. Chat with live Gmail or IMAP, keep
+          durable memory and skills across sessions, generate and edit images in ComfyUI, export
+          vertical reels, inspect every MCP tool call, and grade the loop with a 50-case eval
+          harness against your local model.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary js-download" type="button">Download for Windows (.exe)</button>
@@ -49,13 +49,14 @@
           <li>Image Studio</li>
           <li>Reels Generator</li>
           <li>Workspace Clear all</li>
+          <li>Persistent memory</li>
           <li>Live 50-case evals</li>
           <li>100% local</li>
         </ul>
         <dl class="stat-row">
           <div>
             <dt>Dashboard tabs</dt>
-            <dd>5</dd>
+            <dd>6</dd>
           </div>
           <div>
             <dt>Eval cases</dt>
@@ -76,7 +77,7 @@
         <div class="section-head">
           <h2>Current dashboard walkthrough</h2>
           <p>
-            Chat, Image Studio, Reels Generator, Workspace, and Settings as they ship in the current
+            Chat, Image Studio, Reels Generator, Workspace, Agent, and Settings as they ship in the current
             app. The header Update button checks GitHub Releases for a newer Windows build.
           </p>
         </div>
@@ -255,6 +256,14 @@
               Settings covers Sign in with Google, IMAP, provider base URL, ComfyUI launcher and
               model paths, theme, and update checks. Comfy Desktop installs and shared model folders
               are auto-detected.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Persistent memory, jobs, and backup</h3>
+            <p>
+              One agent identity keeps memories and extracted skills across Chat, CLI, and optional
+              Telegram. The Agent tab schedules plain-language jobs, inspects subagents, runs a local
+              sandbox, and backs up or restores the data directory.
             </p>
           </article>
           <article class="card">

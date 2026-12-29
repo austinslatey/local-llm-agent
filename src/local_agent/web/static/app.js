@@ -1173,6 +1173,7 @@ function switchTab(name) {
     view.classList.toggle("is-active", view.id === `view-${name}`);
   }
   if (name === "workspace") refreshWorkspace();
+  if (name === "agent") document.dispatchEvent(new Event("studio:agent"));
   if (name === "settings") showSettingsPane(state.settingsPane || "email");
   if (name === "images") document.dispatchEvent(new Event("studio:images"));
   if (name === "reels") document.dispatchEvent(new Event("studio:reels"));

@@ -26,6 +26,7 @@ mcp_servers.json
 
 # Runtime artifacts
 runs/
+.local-agent/
 *.jsonl.bak
 LocalLLMAgent-version.txt
 LocalLLMAgent-smoke-test.log

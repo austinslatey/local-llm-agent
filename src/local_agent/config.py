@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -136,6 +136,7 @@ class Settings:
     live_mailbox: bool = False
     context_window: int = 8192
     compact_at_tokens: int | None = None
+    data_dir: Path = field(default_factory=lambda: Path("."))
 
     @property
     def traces_dir(self) -> Path:
@@ -180,6 +181,7 @@ def load_settings(
     mcp_config: str | Path | None = None,
     prompt_version: str | None = None,
     runs_dir: str | Path | None = None,
+    data_dir: str | Path | None = None,
     live: bool = False,
     live_mailbox: bool | None = None,
     context_window: int | None = None,
@@ -215,6 +217,14 @@ def load_settings(
     else:
         runs_value = "runs"
     steps = max_steps if max_steps is not None else int(os.getenv("LOCAL_AGENT_MAX_STEPS") or "12")
+    if data_dir is not None:
+        data_value: str | Path = data_dir
+    elif os.getenv("LOCAL_AGENT_DATA_DIR"):
+        data_value = os.getenv("LOCAL_AGENT_DATA_DIR") or user_data_dir()
+    else:
+        data_value = user_data_dir()
+    resolved_data = Path(data_value).expanduser()
+    resolved_data.mkdir(parents=True, exist_ok=True)
     return Settings(
         provider=resolved_provider,
         model=resolved_model,
@@ -228,4 +238,5 @@ def load_settings(
         live_mailbox=live_mode if live_mailbox is None else live_mailbox,
         context_window=max(1024, int(context_window or os.getenv("LOCAL_AGENT_CONTEXT_WINDOW") or 8192)),
         compact_at_tokens=compact_at_tokens,
+        data_dir=resolved_data.resolve(),
     )

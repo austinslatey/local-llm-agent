@@ -96,6 +96,7 @@ async def run_evals(
                 mcp_config=settings.mcp_config,
                 prompt_version=settings.prompt_version,
                 runs_dir=settings.runs_dir,
+                data_dir=settings.data_dir,
             )
             async with MCPClientManager(case_settings) as runtime:
                 agent = Agent(

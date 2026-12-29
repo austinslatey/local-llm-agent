@@ -128,6 +128,44 @@ class ComfyConfigRequest(BaseModel):
     comfyui_extra_args: str | list[str] | None = None
 
 
+class MemoryWriteRequest(BaseModel):
+    content: str = Field(..., min_length=1)
+    kind: str = "fact"
+    tags: str = ""
+
+
+class ScheduleRequest(BaseModel):
+    request: str = Field(..., min_length=1)
+
+
+class SubagentSpawnRequest(BaseModel):
+    task: str = Field(..., min_length=1)
+    backend: str = "local"
+
+
+class SubagentScriptRequest(BaseModel):
+    filename: str = "job.py"
+    source: str = Field(..., min_length=1)
+    args: list[str] = Field(default_factory=list)
+
+
+class SandboxRunRequest(BaseModel):
+    command: list[str] = Field(..., min_length=1)
+    backend: str = "local"
+    timeout_seconds: float = 30.0
+
+
+class BackupRestoreRequest(BaseModel):
+    path: str = Field(..., min_length=1)
+    data_dir: str | None = None
+
+
+class ConnectorMessageRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    connector: str = "dashboard"
+    chat_id: str = "ui"
+
+
 class ComfyLaunchRequest(BaseModel):
     comfyui_dir: str | None = None
     comfyui_models_dir: str | None = None
