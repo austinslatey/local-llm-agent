@@ -32,7 +32,7 @@ The shipping product is a local FastAPI dashboard plus CLI:
 
 **Missing:** A connector interface, a gateway that owns identity + memory, and at least one real chat connector.
 
-**This pass:** Connector protocol, in-process CLI and dashboard connectors, Telegram long polling (optional token), shared identity memory and a shared recent transcript. Discord, Slack, WhatsApp, Signal, and inbound email chat stay on the roadmap behind the same interface.
+**Implemented:** Connector protocol, CLI, dashboard, Telegram long polling, Discord REST polling, Slack history polling, WhatsApp local bridge or Cloud API webhook, Signal via signal-cli REST, and email-as-chat over IMAP/SMTP. Every extra connector is optional, allow-listed, and idle when unconfigured. Memory and skill logic stay in the gateway.
 
 ### 2. Remember — persistent memory and skills
 
@@ -48,7 +48,7 @@ The shipping product is a local FastAPI dashboard plus CLI:
 
 **Missing:** Natural-language schedules, a ticker that runs while the UI/gateway is up, low-noise notifications.
 
-**This pass:** Parse phrases such as “every morning at 8” or “in 10 minutes” (never expose cron to the user), persist jobs, fire them from the dashboard/gateway process, notify only on failure or meaningful output.
+**Implemented:** Plain-language jobs, low-noise notifications, missed-run catch-up (one run, then the next slot), retries with backoff, preferred-connector failure notices, and an OS service installer (`local-agent service install`) for systemd, launchd, or Windows Task Scheduler.
 
 ### 4. Delegate — isolated subagents
 
@@ -62,7 +62,7 @@ The shipping product is a local FastAPI dashboard plus CLI:
 
 **Today:** `fetch_url`, ComfyUI Image Studio, Reels TTS/visuals, hardware-aware model picks. No web search API, no general browser automation, no vision Q&A tool, no model-routing tool.
 
-**This pass:** Document the existing local multimodal path and keep new agent tools optional. Do not duplicate ComfyUI or TTS. Web search, browser automation, and vision remain roadmap items as callable tools.
+**Implemented:** Optional capability tools for web search (SearXNG, hosted API, then DuckDuckGo), browser automation (Playwright, fetch fallback), vision (local Ollama/LM Studio, hosted fallback), TTS and ComfyUI image generation wrapping the existing engines, and model routing rules. These stay out of the default context unless `LOCAL_AGENT_CAPABILITIES=1`.
 
 ### 6. Experiment — isolated execution
 
@@ -70,7 +70,7 @@ The shipping product is a local FastAPI dashboard plus CLI:
 
 **Missing:** Pluggable backends and process hardening.
 
-**This pass:** Backend interface; local backend with timeout, cwd jail, env scrubbing, output caps, and POSIX rlimits / optional `unshare --net`; Docker backend when the daemon is present; SSH, Singularity, and Modal stubs that report “not configured”.
+**Implemented:** Local backend as the default; Docker with no network, read-only root, dropped capabilities, no-new-privileges, non-root user, and CPU/memory/pids limits; real SSH, Singularity/Apptainer, and Modal backends that stay unavailable until configured.
 
 ## Target design
 
@@ -208,9 +208,9 @@ Defaults (lightest sufficient isolation):
 - network off unless requested
 - POSIX: CPU, address-space, and process rlimits; `unshare --net` when present and permitted
 - Windows: timeout + cwd jail + new process group (rlimits are POSIX-only)
-- Docker: `--network none`, memory/CPU caps, bind-mount workdir only, when the daemon answers
+- Docker: `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, user `65534`, memory/CPU/pids caps, bind-mount workdir only
 
-SSH / Singularity / Modal implement the same interface and return a clear unavailable error until configured.
+SSH uses the system OpenSSH client when `LOCAL_AGENT_SSH_HOST` is set. Singularity/Apptainer runs a contained image. Modal uses the optional `modal` package when tokens are present.
 
 Everyday chat stays on the MCP workspace sandbox. Experiment execution is opt-in via CLI, dashboard, or capability tools.
 
@@ -249,17 +249,16 @@ Restore extracts into a target data directory (created if needed) after validati
 - Subagent logs and sandbox output stay on disk; the parent sees summaries.
 - Mock and eval paths skip memory so existing tests and the 50-case harness keep their current behavior.
 
-## Phased roadmap (after this pass)
+## Remaining roadmap
 
-1. **Connect:** Discord, Slack, WhatsApp, Signal, and email-as-chat connectors on the same gateway; per-surface allow-lists; optional OS service for the gateway.
-2. **Remember:** LLM-assisted extraction when a local model is free; embedding retrieval as an optional local index; team-shared memory with access control.
-3. **Schedule:** OS login service / Windows Task companion so jobs run without the dashboard open; richer recurrence; per-job notify channels.
-4. **Delegate:** Parallel subagent pools; non-Python script RPC; resume across process restarts for in-flight LLM tasks.
-5. **Search & multimodal:** Optional local web search, browser automation, vision Q&A, and model routing tools that wrap existing ComfyUI/TTS rather than replacing them.
-6. **Experiment:** Real SSH, Singularity, and Modal backends; Windows job-object memory caps; signed sandbox profiles.
+1. **Remember:** LLM-assisted extraction when a local model is free; embedding retrieval as an optional local index; team-shared memory with access control.
+2. **Delegate:** Parallel subagent pools; non-Python script RPC; resume across process restarts for in-flight LLM tasks.
+3. **Connect:** Discord Gateway websocket and Slack Socket Mode as optional lower-latency transports beside the current pollers.
+4. **Experiment:** Windows job-object memory caps and signed sandbox profiles.
 
 ## Owner inputs
 
-- Telegram bot token and allowed chat ids, if multi-surface chat should be live.
-- Whether the gateway should install as a background service on Windows.
-- Docker Desktop / engine, if container isolation should be the experiment default on machines that have it.
+- Connector tokens and allow-lists: Telegram, Discord, Slack, WhatsApp bridge or Cloud API, Signal number + signal-cli REST, and `LOCAL_AGENT_EMAIL_CHAT=1` with SMTP.
+- `local-agent service install` to keep the gateway running while you are offline.
+- `LOCAL_AGENT_SEARXNG_URL` for local search; Playwright for full browser automation; ComfyUI for image-generation tools.
+- Docker, `LOCAL_AGENT_SSH_HOST`, Apptainer/Singularity, or Modal tokens for stronger isolation.

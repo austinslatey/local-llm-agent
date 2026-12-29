@@ -50,29 +50,7 @@ class DockerBackend:
                 stderr="",
                 error=status.detail,
             )
-        workdir = jail_workdir(request.workdir)
-        command = [str(part) for part in request.command]
-        docker = shutil.which("docker") or "docker"
-        image = request.env.get("LOCAL_AGENT_DOCKER_IMAGE") or DEFAULT_IMAGE
-        launch = [
-            docker,
-            "run",
-            "--rm",
-            "--network",
-            "none" if not request.limits.network else "bridge",
-            "--memory",
-            f"{max(32, int(request.limits.memory_mb))}m",
-            "--cpus",
-            "1",
-            "--pids-limit",
-            "64",
-            "-v",
-            f"{workdir}:/work",
-            "-w",
-            "/work",
-            image,
-            *command,
-        ]
+        launch = docker_command(request)
         try:
             completed = subprocess.run(
                 launch,
@@ -112,6 +90,42 @@ class DockerBackend:
             isolated=True,
             error=None if completed.returncode == 0 else (completed.stderr or "Docker run failed")[:400],
         )
+
+
+def docker_command(request: SandboxRequest) -> list[str]:
+    workdir = jail_workdir(request.workdir)
+    command = [str(part) for part in request.command]
+    docker = shutil.which("docker") or "docker"
+    image = request.env.get("LOCAL_AGENT_DOCKER_IMAGE") or DEFAULT_IMAGE
+    launch = [
+        docker,
+        "run",
+        "--rm",
+        "--network",
+        "none" if not request.limits.network else "bridge",
+        "--memory",
+        f"{max(32, int(request.limits.memory_mb))}m",
+        "--cpus",
+        "1",
+        "--pids-limit",
+        "64",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "65534:65534",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=64m",
+        "-v",
+        f"{workdir}:/work",
+        "-w",
+        "/work",
+        image,
+        *command,
+    ]
+    return launch
 
 
 def _decode(value: str | bytes | None) -> str:

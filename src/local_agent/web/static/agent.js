@@ -12,6 +12,19 @@ async function refreshAgent() {
         ? "Long polling"
         : "Configured"
       : "Not configured";
+    const service = payload.service || {};
+    $("agent-service").textContent = service.installed ? `Installed (${service.platform})` : "Not installed";
+    const connectors = payload.connectors || [];
+    const connectorRoot = $("connector-list");
+    if (connectorRoot) {
+      connectorRoot.className = "agent-list";
+      connectorRoot.innerHTML = connectors
+        .map(
+          (item) =>
+            `<article class="agent-card"><strong>${escapeHtml(item.name || "")}</strong><p>${item.configured ? "configured" : "idle"} · ${escapeHtml(item.mode || "")}</p></article>`
+        )
+        .join("");
+    }
     renderAgentList("memory-list", payload.memory_count ? null : [], "No memories yet.");
     const query = ($("memory-query")?.value || "").trim();
     const memories = await api(`/api/memory${query ? `?q=${encodeURIComponent(query)}` : ""}`);
@@ -179,6 +192,14 @@ function bindAgentEvents() {
   $("backup-create").addEventListener("click", async () => {
     const payload = await api("/api/backup", { method: "POST", body: "{}" });
     $("backup-status").textContent = payload.path ? `Backup written to ${payload.path}` : "Backup failed.";
+  });
+  $("service-install")?.addEventListener("click", async () => {
+    await api("/api/service/install", { method: "POST", body: "{}" });
+    refreshAgent();
+  });
+  $("service-uninstall")?.addEventListener("click", async () => {
+    await api("/api/service/uninstall", { method: "POST", body: "{}" });
+    refreshAgent();
   });
   $("backup-restore").addEventListener("click", async () => {
     const path = $("restore-path").value.trim();

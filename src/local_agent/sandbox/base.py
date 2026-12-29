@@ -102,7 +102,9 @@ def jail_workdir(workdir: Path) -> Path:
 def get_backend(name: str) -> SandboxBackend:
     from local_agent.sandbox.docker import DockerBackend
     from local_agent.sandbox.local import LocalBackend
-    from local_agent.sandbox.stubs import ModalBackend, SingularityBackend, SshBackend
+    from local_agent.sandbox.modal import ModalBackend
+    from local_agent.sandbox.singularity import SingularityBackend
+    from local_agent.sandbox.ssh import SshBackend
 
     mapping: dict[str, SandboxBackend] = {
         "local": LocalBackend(),

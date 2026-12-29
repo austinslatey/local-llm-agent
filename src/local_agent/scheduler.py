@@ -50,6 +50,8 @@ class Job:
     last_status: str | None = None
     last_output: str | None = None
     created_at: str = ""
+    retry_count: int = 0
+    catch_up: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -102,10 +104,14 @@ class Scheduler:
                     last_run TEXT,
                     last_status TEXT,
                     last_output TEXT,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    retry_count INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "retry_count" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
 
     def add_from_text(self, text: str, *, now: datetime | None = None) -> Job:
         parsed = parse_schedule(text, now=now)
@@ -183,13 +189,29 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001 - job failures must be recorded
             status = "error"
             output = str(exc)
-        next_run = _advance(job, current)
-        enabled = job.kind != "once"
+        overdue = False
+        try:
+            scheduled = datetime.fromisoformat(job.next_run)
+            if scheduled.tzinfo is None:
+                scheduled = scheduled.replace(tzinfo=UTC)
+            overdue = scheduled < current - timedelta(seconds=30)
+        except ValueError:
+            overdue = False
+        retry_count = int(job.retry_count or 0)
+        if status == "error" and retry_count < 3:
+            delay = 30 * (2**retry_count)
+            next_run = current + timedelta(seconds=delay)
+            enabled = True
+            retry_count += 1
+        else:
+            next_run = _advance(job, current)
+            enabled = job.kind != "once"
+            retry_count = 0 if status == "completed" else retry_count
         with locked_connection(self.data_dir) as conn:
             conn.execute(
                 """
                 UPDATE jobs
-                SET last_run = ?, last_status = ?, last_output = ?, next_run = ?, enabled = ?
+                SET last_run = ?, last_status = ?, last_output = ?, next_run = ?, enabled = ?, retry_count = ?
                 WHERE id = ?
                 """,
                 (
@@ -198,6 +220,7 @@ class Scheduler:
                     output[:4000],
                     next_run.isoformat() if next_run else job.next_run,
                     1 if enabled and next_run else 0,
+                    retry_count,
                     job.id,
                 ),
             )
@@ -208,6 +231,8 @@ class Scheduler:
             "prompt": job.prompt,
             "output": output[:1000],
             "notify": should_notify(status, output),
+            "catch_up": overdue,
+            "retry_count": retry_count,
         }
         _append_notification(self.data_dir, event)
         if event["notify"] and self.notifier is not None:
@@ -488,6 +513,7 @@ def _row_to_job(row: Any) -> Job:
         last_status=row["last_status"],
         last_output=row["last_output"],
         created_at=str(row["created_at"]),
+        retry_count=int(row["retry_count"] or 0) if "retry_count" in row else 0,
     )
 
 
